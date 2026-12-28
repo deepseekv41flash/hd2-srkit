@@ -8,9 +8,8 @@ Layout produced by :func:`unpack`::
     <out>/<package>/resources/<type>_<fileid>/<payload files>
 
 ``pack`` rebuilds the three blobs of every entry through its codec and writes the
-package again.  Entries that were not unpacked (filtered out) are copied verbatim
-from the source repository, so a partial unpack still produces a complete, valid
-package ("patch" workflow).
+package again. Only entries recorded in package.json are packed. A failed
+resource blocks publication of its package unless source recovery is requested.
 """
 
 from __future__ import annotations
@@ -20,14 +19,18 @@ import json
 import os
 import re
 import shutil
+import struct
+import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
 from .container.package import Package, TocEntry, TocType
 from .container.repo import Repository
-from .errors import CodecError, FormatError, SrkitError
-from .resources import decode_entry, encode_entry, is_registered, get_codec
-from .util.ids import NameTable, type_name, type_extension
+from .errors import CodecError, SrkitError
+from .resources import decode_entry, encode_entry, get_codec
+from .util.binary import StreamError
+from .util.ids import NameTable, type_name
 
 __all__ = ["unpack", "pack", "verify", "MANIFEST_NAME", "PACKAGE_FILE", "RESOURCE_FILE"]
 
@@ -51,9 +54,15 @@ def _write_json(path: str, payload: Any) -> None:
         handle.write("\n")
 
 
-def _read_json(path: str) -> Any:
-    with open(path, "r", encoding="utf-8") as handle:
-        return json.load(handle)
+def _read_json(path: str) -> dict:
+    try:
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError) as error:
+        raise CodecError(f"{path}: {error}") from error
+    if not isinstance(data, dict):
+        raise CodecError(f"{path}: expected a JSON object")
+    return data
 
 
 def _sha(data: bytes) -> str:
@@ -111,7 +120,7 @@ def unpack(
     for package_name in selected:
         try:
             package = repo.load_package(package_name, load_blobs=True)
-        except (FormatError, SrkitError) as error:
+        except SrkitError as error:
             log(f"!! {package_name}: {error}")
             totals["errors"] += 1
             continue
@@ -144,7 +153,7 @@ def unpack(
                         entry, names, {"decode_vertices": decode_vertices}
                     )
                     decoded_ir, payloads = decoded.ir, decoded.payloads
-            except SrkitError as error:
+            except (SrkitError, StreamError) as error:
                 log(f"!! {package_name}/{entry.file_id:016X}: {error} (kept raw)")
                 totals["errors"] += 1
                 decoded_ir, payloads = _raw_decode(entry)
@@ -166,6 +175,7 @@ def unpack(
                         "size": len(payload.data),
                         "editable": payload.editable,
                         "view": payload.view,
+                        "mode": payload.mode,
                         "note": payload.note,
                         "sha256": _sha(payload.data)[:16],
                     }
@@ -275,6 +285,9 @@ def pack(
     packages: list[str] | None = None,
     output_name: str | None = None,
     log: Callable[[str], None] = lambda message: None,
+    *,
+    allow_source_fallback: bool = False,
+    allow_unknown_version: bool = False,
 ) -> dict:
     """Rebuild packages from an unpacked workspace.
 
@@ -289,25 +302,46 @@ def pack(
 
     source_path = source or (manifest.get("source") or {}).get("path")
     original_repo: Repository | None = None
-    if source_path and os.path.exists(source_path):
+    if allow_source_fallback and source_path and os.path.exists(source_path):
         try:
             original_repo = Repository.open(source_path)
         except SrkitError:
             original_repo = None
 
-    os.makedirs(out_dir, exist_ok=True)
-    totals = {"packages": 0, "entries": 0, "reencoded": 0, "copied": 0, "errors": 0}
+    totals = {"packages": 0, "entries": 0, "reencoded": 0, "copied": 0,
+              "skipped": 0, "failed_packages": 0, "errors": 0, "details": [],
+              "warnings": []}
+    selected = [r for r in manifest.get("packages", [])
+                if not packages or r["name"] in packages]
+    if not selected:
+        raise SrkitError("no matching packages in workspace")
+    if output_name and len(selected) != 1:
+        raise SrkitError("--name requires exactly one package")
 
-    for record in manifest.get("packages", []):
-        if packages and record["name"] not in packages:
-            continue
+    def failure(package_name, reason, entry=None, *, recovered=False):
+        detail = {"package": package_name, "error": str(reason),
+                  "status": "source_fallback" if recovered else "failed"}
+        label = package_name
+        if entry is not None:
+            detail.update(file_id=f"0x{entry.file_id:016X}", type=type_name(entry.type_id))
+            label += "/" + detail["file_id"]
+        totals["errors"] += 1
+        totals["details"].append(detail)
+        log(f"!! {label}: {reason} [{detail['status']}]")
+
+    for record in selected:
         package_dir = os.path.join(workspace, record["directory"])
-        package_json = os.path.join(package_dir, PACKAGE_FILE)
-        if not os.path.isfile(package_json):
-            log(f"!! {record['name']}: missing {PACKAGE_FILE}, skipped")
-            totals["errors"] += 1
+        try:
+            data = _read_json(os.path.join(package_dir, PACKAGE_FILE))
+            if not isinstance(data.get("entries"), list):
+                raise CodecError(f"{PACKAGE_FILE}: expected entries array")
+        except SrkitError as error:
+            failure(record["name"], error)
+            totals["failed_packages"] += 1
             continue
-        data = _read_json(package_json)
+        if not data["entries"] and record.get("entries") and record.get("unpacked") == 0:
+            totals["skipped"] += 1  # nothing matched the unpack filters
+            continue
 
         package = Package(data.get("name") or record["name"])
         package.magic = int(data.get("magic", package.magic))
@@ -324,7 +358,9 @@ def pack(
             for item in data.get("types", [])
         ]
 
-        for item in data.get("entries", []):
+        failed = False
+        copied = 0
+        for item in data["entries"]:
             entry = TocEntry(
                 file_id=int(item["file_id"]),
                 type_id=int(item["type_id"]),
@@ -348,37 +384,52 @@ def pack(
             resource_path = os.path.join(package_dir, resource_dir) if resource_dir else ""
             ir_path = os.path.join(resource_path, RESOURCE_FILE)
 
-            if resource_dir and os.path.isfile(ir_path):
-                try:
-                    toc, gpu, stream = _encode_resource(
-                        ir_path, resource_path, entry, names
-                    )
-                    entry.set_data(toc, gpu, stream)
-                    totals["reencoded"] += 1
-                except SrkitError as error:
-                    log(f"!! {package.name}/{entry.file_id:016X}: {error}")
-                    totals["errors"] += 1
-                    _copy_from_source(entry, original_repo, package.name)
-                    totals["copied"] += 1
-            else:
-                if not _copy_from_source(entry, original_repo, package.name):
-                    raise SrkitError(
-                        f"{package.name}/{entry.file_id:016X}: no resource directory "
-                        f"and no source to copy from"
-                    )
-                totals["copied"] += 1
+            try:
+                if not resource_dir:
+                    raise CodecError(f"{PACKAGE_FILE}: missing resource_dir")
+                warnings = []
+                blobs = _encode_resource(ir_path, resource_path, entry, names,
+                                         allow_unknown_version=allow_unknown_version,
+                                         warnings=warnings)
+                for message in warnings:
+                    warning = f"{package.name}/0x{entry.file_id:016X}: {message}"
+                    totals["warnings"].append(warning)
+                    log(f"warning: {warning}")
+                entry.set_data(*blobs)
+            except SrkitError as error:
+                recovered = allow_source_fallback and _copy_from_source(
+                    entry, original_repo, package.name
+                )
+                failure(package.name, error, entry, recovered=recovered)
+                if not recovered:
+                    failed = True
+                    continue
+                copied += 1
             package.entries.append(entry)
 
-        written = _save(
-            package=package, out_dir=out_dir, compress=compress,
-            chunk_size=chunk_size, output_name=output_name,
-            companions=data.get("companions") or {},
-        )
+        if failed:
+            totals["failed_packages"] += 1
+            log(f"!! {package.name}: package not written; restore the failed resources and retry")
+            continue
+        os.makedirs(out_dir, exist_ok=True)
+        try:
+            written = _save(
+                package=package, out_dir=out_dir, compress=compress,
+                chunk_size=chunk_size, output_name=output_name,
+                companions=data.get("companions") or {},
+            )
+        except (SrkitError, OSError, ValueError, OverflowError, struct.error) as error:
+            failure(package.name, error)
+            totals["failed_packages"] += 1
+            continue
         totals["packages"] += 1
+        totals["copied"] += copied
+        totals["reencoded"] += len(package.entries) - copied
         totals["entries"] += len(package.entries)
         log(f"   {package.name}: {len(package.entries)} resource(s) -> "
             f"{', '.join(os.path.basename(path) for path in written)}")
 
+    totals["ok"] = totals["errors"] == 0
     return totals
 
 
@@ -393,38 +444,61 @@ def _save(
     from .container.repo import GPU_SUFFIX, STREAM_SUFFIX
     from .container.dsar import DsarFile
 
-    toc, gpu, stream = package.to_bytes()
-    written = []
     name = output_name or package.name
+    if not name or name != safe_name(name):
+        raise SrkitError(f"invalid package filename: {name!r}")
+    toc, gpu, stream = package.to_bytes()
     companions = companions or {}
-
-    def emit(path: str, payload: bytes, force: bool = False) -> None:
-        if not payload and not force:
-            return
-        if compress and payload:
-            payload = DsarFile.build([payload], chunk_size=chunk_size)
-        with open(path, "wb") as handle:
-            handle.write(payload)
-        written.append(path)
-
-    emit(os.path.join(out_dir, name), toc)
-    # keep empty companion files when the source had them, so the output layout
-    # matches the original archive exactly
-    emit(os.path.join(out_dir, name + GPU_SUFFIX), gpu, force=bool(companions.get("gpu")))
-    emit(os.path.join(out_dir, name + STREAM_SUFFIX), stream,
-         force=bool(companions.get("stream")))
-    return written
+    paths = []
+    # Prepare every file on the destination volume. Publish the TOC last,
+    # keeping the previous files available for rollback on a failed rename.
+    stage = Path(tempfile.mkdtemp(dir=out_dir, prefix=".srkit-"))
+    cleanup = True
+    try:
+        for suffix, payload, required in (
+            (GPU_SUFFIX, gpu, companions.get("gpu")),
+            (STREAM_SUFFIX, stream, companions.get("stream")),
+            ("", toc, True),
+        ):
+            if not payload and not required:
+                continue
+            target = Path(out_dir) / (name + suffix)
+            if target.is_symlink() or (target.exists() and not target.is_file()):
+                raise SrkitError(f"cannot replace non-file output {target}")
+            if compress and payload:
+                payload = DsarFile.build([payload], chunk_size=chunk_size)
+            (stage / f"{len(paths)}.new").write_bytes(payload)
+            paths.append(target)
+        replaced = []
+        try:
+            for i, target in enumerate(paths):
+                backup = None
+                if target.exists():
+                    backup = stage / f"previous-{i}.bak"
+                    os.replace(target, backup)
+                replaced.append((target, backup))
+                os.replace(stage / f"{i}.new", target)
+        except OSError:
+            cleanup = False
+            for target, backup in reversed(replaced):
+                if backup is None:
+                    target.unlink(missing_ok=True)
+                else:
+                    os.replace(backup, target)
+            cleanup = True
+            raise
+    finally:
+        if cleanup:
+            shutil.rmtree(stage)
+    return [str(path) for path in paths]
 
 
 def _copy_from_source(entry: TocEntry, repo: Repository | None, package_name: str) -> bool:
     if repo is None:
         return False
     try:
-        package = repo.load_package(package_name, load_blobs=True)
-    except SrkitError:
-        return False
-    original = package.entry(entry.file_id, entry.type_id)
-    if original is None:
+        original = repo.load_entry(package_name, entry.file_id, entry.type_id)
+    except (SrkitError, OSError):
         return False
     entry.set_data(original.toc_data, original.gpu_data, original.stream_data)
     entry.toc_data_offset = original.toc_data_offset
@@ -438,17 +512,27 @@ def _copy_from_source(entry: TocEntry, repo: Repository | None, package_name: st
     return True
 
 
-def _encode_resource(
-    ir_path: str, resource_dir: str, entry: TocEntry, names: NameTable
-) -> tuple[bytes, bytes, bytes]:
+def _read_resource(ir_path: str, resource_dir: str) -> tuple[dict, dict[str, bytes]]:
     ir = _read_json(ir_path)
     payloads: dict[str, bytes] = {}
     missing: list[str] = []
+    if not isinstance(ir.get("payloads", []), list):
+        raise CodecError(f"{ir_path}: expected payloads array")
     for record in ir.get("payloads", []):
-        name = record.get("name")
-        if not name or record.get("view"):
-            continue
+        name = record.get("name") if isinstance(record, dict) else None
+        if not isinstance(name, str) or not name or os.path.basename(name) != name:
+            raise CodecError(f"{ir_path}: invalid payload name {name!r}")
         path = os.path.join(resource_dir, name)
+        mode = ("derived_view" if record.get("view") else
+                "editable_structured" if record.get("editable") else "raw_binary")
+        if record.get("mode", mode) != mode:
+            raise CodecError(f"{ir_path}: inconsistent payload mode for {name}")
+        if record.get("view"):
+            if record.get("sha256") and os.path.isfile(path):
+                with open(path, "rb") as handle:
+                    if not _sha(handle.read()).startswith(record["sha256"]):
+                        raise CodecError(f"{path}: read-only view changed; restore or delete it")
+            continue
         if os.path.isfile(path):
             with open(path, "rb") as handle:
                 payloads[name] = handle.read()
@@ -456,12 +540,43 @@ def _encode_resource(
             missing.append(name)
     if missing:
         raise CodecError(
-            f"payload file(s) missing: {', '.join(missing)} "
+            f"{ir_path}: payload file(s) missing: {', '.join(missing)} "
             f"(restore them or unpack again)"
         )
-    # encode_entry follows ir["format"], so a workspace unpacked with --raw is
-    # re-packed with the raw codec even for types that have a dedicated codec
-    return encode_entry(ir, payloads, entry, names)
+    if ir.get("format") == "srkit/raw":
+        for kind in ("toc", "gpu", "stream"):
+            meta = ir.get("blobs", {}).get(kind, {})
+            if "size" not in meta:
+                raise CodecError(f"{ir_path}: missing raw {kind} blob metadata")
+            if int(meta["size"]) and not payloads.get(f"{kind}.bin"):
+                raise CodecError(f"{ir_path}: missing or empty raw {kind}.bin")
+    elif ir.get("format") == "srkit/texture":
+        for kind in ("gpu", "stream"):
+            if (ir.get("data_placement") != kind and ir.get(f"{kind}_size")
+                    and not payloads.get(f"{kind}.bin")):
+                raise CodecError(f"{ir_path}: missing texture companion {kind}.bin")
+    return ir, payloads
+
+
+def _encode_resource(ir_path: str, resource_dir: str, entry: TocEntry, names: NameTable,
+                     *, allow_unknown_version=False, warnings=None) -> tuple[bytes, bytes, bytes]:
+    try:
+        ir, payloads = _read_resource(ir_path, resource_dir)
+        if int(ir.get("type_id", entry.type_id)) != entry.type_id:
+            raise CodecError("resource type differs from package.json")
+        if int(ir.get("file_id", entry.file_id)) != entry.file_id:
+            raise CodecError("resource file_id differs from package.json")
+        if ir.get("format") not in ("srkit/raw", f"srkit/{get_codec(entry.type_id).name}"):
+            raise CodecError(f"unexpected resource format {ir.get('format')!r}")
+        return encode_entry(ir, payloads, entry, names,
+                            allow_unknown_version=allow_unknown_version, warnings=warnings)
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, StreamError,
+            OverflowError, struct.error) as error:
+        raise CodecError(f"{ir_path}: invalid resource: {error}") from error
+    except SrkitError as error:
+        if ir_path in str(error):
+            raise
+        raise CodecError(f"{ir_path}: {error}") from error
 
 
 # --------------------------------------------------------------------------- #
@@ -513,9 +628,16 @@ def verify(
         package_name = record["name"]
         package_dir = os.path.join(workspace, record["directory"])
         package_json = os.path.join(package_dir, PACKAGE_FILE)
-        if not os.path.isfile(package_json):
+        try:
+            data = _read_json(package_json)
+            if not isinstance(data.get("entries"), list):
+                raise CodecError(f"{package_json}: expected entries array")
+        except SrkitError as error:
+            result.failed += 1
+            if len(result.details) < limit:
+                result.details.append({"package": package_name, "file_id": "-", "type": "package",
+                                       "status": "error", "error": str(error)})
             continue
-        data = _read_json(package_json)
         original_package = None
         if repo is not None:
             try:
@@ -535,11 +657,6 @@ def verify(
             )
             resource_dir = os.path.join(package_dir, item.get("resource_dir") or "")
             ir_path = os.path.join(resource_dir, RESOURCE_FILE)
-            if not os.path.isfile(ir_path):
-                continue
-            if original is None:
-                result.missing_source += 1
-                continue
             try:
                 toc, gpu, stream = _encode_resource(ir_path, resource_dir, entry, names)
             except SrkitError as error:
@@ -556,6 +673,9 @@ def verify(
                     )
                 continue
 
+            if original is None:
+                result.missing_source += 1
+                continue
             status = "identical"
             detail: dict[str, Any] = {}
             for label, produced, expected in (

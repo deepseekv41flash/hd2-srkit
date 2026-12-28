@@ -6,12 +6,9 @@ files, and back again.
 
 Payload contract
 ----------------
-* ``editable=True``   - read back from disk when packing; edits are honoured.
-* ``editable=False``  - master data (usually a raw byte range).  The file on disk
-  is used verbatim, so a determined user *can* patch bytes, but the tool never
-  interprets them.
-* ``view=True``       - informational export (decoded vertex lists, ...).  Never
-  read back; the tool deletes/regenerates these freely.
+* ``editable_structured`` - codec input such as a DDS or a Lua file.
+* ``raw_binary`` - bytes copied from disk verbatim, including deliberate edits.
+* ``derived_view`` - optional diagnostic export. Changes are rejected on pack.
 """
 
 from __future__ import annotations
@@ -40,6 +37,12 @@ class Payload:
     def __post_init__(self) -> None:
         if self.view and self.editable:
             raise ValueError("a payload cannot be both editable and a view")
+
+    @property
+    def mode(self) -> str:
+        if self.view:
+            return "derived_view"
+        return "editable_structured" if self.editable else "raw_binary"
 
 
 @dataclass
@@ -207,12 +210,18 @@ def encode_entry(
     payloads: dict[str, bytes],
     entry: TocEntry,
     names: NameTable,
+    *,
+    allow_unknown_version: bool = False,
+    warnings: list[str] | None = None,
 ) -> tuple[bytes, bytes, bytes]:
     codec = codec_for_ir(ir, entry.type_id)
     if codec is None:
         raise UnsupportedError(
             f"no codec registered for type {type_name(entry.type_id)}"
         )
+    if codec.name == "unit":
+        return codec.encode(ir, payloads, entry, names,
+                            allow_unknown_version=allow_unknown_version, warnings=warnings)
     toc, gpu, stream = codec.encode(ir, payloads, entry, names)
     produced = {"toc": toc, "gpu": gpu, "stream": stream}
     # restore the blobs the codec does not claim, exactly as they were found

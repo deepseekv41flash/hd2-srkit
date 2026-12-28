@@ -18,7 +18,7 @@ __all__ = [
     "TYPE_BONES", "TYPE_ANIMATION", "TYPE_STATE_MACHINE", "TYPE_PARTICLE",
     "TYPE_XAML", "TYPE_STRINGS", "TYPE_PHYSICS",
     "TYPE_WWISE_BANK", "TYPE_WWISE_DEP", "TYPE_WWISE_STREAM", "TYPE_WWISE_METADATA",
-    "TYPE_NAMES", "TYPE_EXTENSIONS", "TOC_MAGIC", "DSAR_MAGIC",
+    "TYPE_NAMES", "TYPE_ALIASES", "TYPE_EXTENSIONS", "TOC_MAGIC", "DSAR_MAGIC",
     "type_name", "type_extension", "NameTable", "parse_resource_id",
 ]
 
@@ -85,7 +85,7 @@ TYPE_NAMES = {
     TYPE_ANIMATION: "animation",
     TYPE_STATE_MACHINE: "state_machine",
     TYPE_PARTICLE: "particles",
-    TYPE_UNIT: "mesh",
+    TYPE_UNIT: "unit",
     TYPE_GEOMETRY_GROUP: "geometry_group",
     TYPE_TEXTURE: "texture",
     TYPE_MATERIAL: "material",
@@ -127,6 +127,9 @@ TYPE_NAMES = {
     TYPE_CAMERA_SHAKE: "camera_shake",
     TYPE_BIK2: "bik2",
 }
+
+# Historical CLI spellings only. A mesh is part of a unit, not a new type id.
+TYPE_ALIASES = {"mesh": TYPE_UNIT}
 
 #: file name suffix used when a resource is unpacked as a loose payload
 TYPE_EXTENSIONS = {

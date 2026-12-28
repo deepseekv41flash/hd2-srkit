@@ -1,4 +1,4 @@
-"""``mesh``/``unit`` resource codec - the Stingray model format.
+"""``unit`` resource codec - the Stingray model format.
 
 Cross checked against ``stingray/unit.py`` (2600 lines in the add-on).  The toc
 blob is a header of eight 32/64 bit sections offsets followed by the sections::
@@ -28,6 +28,8 @@ per mesh vertex/index dumps (views, never read back).
 
 from __future__ import annotations
 
+import hashlib
+import json
 import struct
 from dataclasses import dataclass, field
 from typing import Any
@@ -37,12 +39,55 @@ from ..errors import CodecError, FormatError
 from ..util.binary import Stream, align_up
 from ..util.ids import NameTable
 from .base import Payload, DecodedResource, ResourceCodec, register
+from .unit_validation import validate_unit
 
-__all__ = ["UnitCodec", "codec", "component_size", "component_format_name"]
+__all__ = ["UnitCodec", "codec", "component_size", "component_format_name", "validate_unit"]
 
 HEADER_SIZE = 0x80
 OLD_UNIT_VERSION = 10800437
 NEW_UNIT_VERSION = 10800438
+
+_VIEW_SOURCES = {
+    "transforms": "opaque_transform_info.bin",
+    "customization": "opaque_customization.bin",
+}
+
+
+def _view_hash(value: Any) -> str:
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _check_views(ir, payloads, names, warnings):
+    """Keep the original view keys readable without suggesting they are editable."""
+    for key, source in _VIEW_SOURCES.items():
+        if key not in ir:
+            continue
+        expected = ir.get("derived_views", {}).get(key, {}).get("sha256")
+        actual = ir[key]
+        if not expected:  # older workspaces have no snapshot, and may use other hashlists
+            blob = payloads.get(source, b"")
+            if key == "transforms":
+                digest = next((p.get("sha256") for p in ir.get("payloads", [])
+                               if p.get("name") == source), None)
+                if digest and not hashlib.sha256(blob).hexdigest().startswith(digest):
+                    warnings.append("legacy transforms is a read-only view; the edited "
+                                    "opaque_transform_info.bin takes precedence")
+                    continue
+                original = _parse_transform_view(blob, 0, names)
+                actual = [dict(item, name="") for item in actual]
+                for item in original:
+                    item["name"] = ""
+            else:
+                # The legacy parser could read beyond the section. The
+                # validator warns for this uncheckable view instead.
+                continue
+            expected = _view_hash(original)
+        if _view_hash(actual) != expected:
+            raise CodecError(
+                f"unit: {key} is a read-only view; changes would not be written. "
+                f"Restore or remove the view; the encoded bytes come from {source}."
+            )
 
 # --------------------------------------------------------------------------- #
 # vertex component tables (mirrors StreamComponentFormat / StreamComponentType)
@@ -441,7 +486,8 @@ class UnitCodec(ResourceCodec):
         ir = self.base_ir(entry, "unit")
         ir["version"] = version
         ir["version_supported"] = version in (OLD_UNIT_VERSION, NEW_UNIT_VERSION)
-        ir["read_only"] = False
+        ir["read_only"] = not ir["version_supported"]
+        ir["toc_size"] = len(data)
         ir["header"] = {
             "unk_ref1": str(header.unk_ref1),
             "bones_ref": str(header.bones_ref),
@@ -588,9 +634,7 @@ class UnitCodec(ResourceCodec):
         ir["has_materials_section"] = bool(header.materials_offset)
 
         if header.transform_info_offset:
-            ir["transforms"] = _parse_transform_view(
-                data, header.transform_info_offset, names
-            )
+            ir["transforms"] = _parse_transform_view(opaque["transform_info"], 0, names)
 
         # ---- decoded views / light structural data -------------------- #
         payloads: list[Payload] = []
@@ -625,19 +669,25 @@ class UnitCodec(ResourceCodec):
             )
 
         if header.customization_offset:
-            ir["customization"] = _parse_customization(data[header.customization_offset:])
+            ir["customization"] = _parse_customization(opaque["customization"])
 
+        ir["derived_views"] = {
+            key: {"read_only": True, "source": source, "sha256": _view_hash(ir[key])}
+            for key, source in _VIEW_SOURCES.items() if key in ir
+        }
         if options.get("decode_vertices"):
             payloads.extend(
                 self._vertex_views(entry, streams, ir["meshes"], version, names)
             )
 
         ir["opaque_sections"] = {
-            name: {"size": len(blob), "sha256_prefix": _hex(blob[:8])}
+            name: {"size": len(blob), "sha256": hashlib.sha256(blob).hexdigest()}
             for name, blob in opaque.items()
         }
         ir["gpu_size"] = len(entry.gpu_data)
         ir["stream_size"] = len(entry.stream_data)
+        ir["unreversed2_size"] = len(unreversed2)
+        ir["toc_tail_size"] = len(trailing)
         return DecodedResource(ir, payloads)
 
     # ------------------------------------------------------------------ #
@@ -811,6 +861,7 @@ class UnitCodec(ResourceCodec):
     def _stream_to_json(self, item: StreamInfo, version: int, names: NameTable) -> dict:
         return {
             "component_info_id": str(item.component_info_id),
+            "num_components_declared": item.num_components_declared,
             "num_vertices": item.num_vertices,
             "vertex_stride": item.vertex_stride,
             "vertex_buffer": {
@@ -848,57 +899,70 @@ class UnitCodec(ResourceCodec):
         version: int,
         names: NameTable,
     ) -> list[Payload]:
-        """Decoded vertex/index dumps (views only, never read back)."""
-        if not entry.gpu_data or not streams:
-            return []
+        """Read each section independently. Indices retain their stored values."""
         gpu = bytes(entry.gpu_data)
         payloads: list[Payload] = []
         for mesh in meshes:
-            stream_index = mesh.get("stream_index", 0)
-            if stream_index >= len(streams):
-                continue
-            info = streams[stream_index]
             sections = mesh.get("sections") or []
-            if not sections or not info.vertex_stride:
+            if not any(s["num_vertices"] or s["num_indices"] for s in sections):
                 continue
-            first = sections[0]
-            base = info.vertex_buffer_offset + first["vertex_offset"] * info.vertex_stride
-            count = first["num_vertices"] or info.num_vertices
-            vertices = []
-            for vidx in range(count):
-                offset = base + vidx * info.vertex_stride
-                if offset + info.vertex_stride > len(gpu):
-                    break
-                vertices.append(
-                    self._decode_vertex(gpu, offset, info.components, version)
+            mesh_name = f"mesh{mesh['index']}"
+            stream_index = mesh.get("stream_index", 0)
+            # External geometry can declare sections without local buffers.
+            if not streams and stream_index == 0xFFFFFFFF:
+                continue
+            if not 0 <= stream_index < len(streams):
+                raise FormatError(f"unit: {mesh_name} invalid stream_index {stream_index}")
+            info = streams[stream_index]
+            stride = info.vertex_stride
+            width = sum(component_size(c["format"], version) for c in info.components)
+            if not 0 < width <= stride:
+                raise FormatError(
+                    f"unit: {mesh_name} invalid vertex_stride {stride} for {width} bytes"
                 )
+            if info.index_buffer_type not in (0, 1):
+                raise FormatError(f"unit: {mesh_name} unknown index type {info.index_buffer_type}")
             index_stride = 4 if info.index_buffer_type == 1 else 2
-            index_start = info.index_buffer_offset + first["index_offset"] * index_stride
-            total_indices = sum(section["num_indices"] for section in sections)
-            indices = []
-            for iidx in range(total_indices):
-                offset = index_start + iidx * index_stride
-                if offset + index_stride > len(gpu):
-                    break
-                indices.append(
-                    int.from_bytes(gpu[offset:offset + index_stride], "little")
+            for number, section in enumerate(sections):
+                name = mesh_name if len(sections) == 1 else f"{mesh_name}_section{number}"
+                vo, nv = section["vertex_offset"], section["num_vertices"]
+                io, ni = section["index_offset"], section["num_indices"]
+                # A valid GPU offset can still belong to padding or another stream.
+                for kind, start, count, limit, size, base, step in (
+                    ("vertex", vo, nv, info.num_vertices, info.vertex_buffer_size,
+                     info.vertex_buffer_offset, stride),
+                    ("index", io, ni, info.num_indices, info.index_buffer_size,
+                     info.index_buffer_offset, index_stride),
+                ):
+                    end = start + count
+                    if start < 0 or count < 0 or end > limit or end * step > size:
+                        raise FormatError(
+                            f"unit: {name} stream {stream_index} {kind} range "
+                            f"[{start}, {end}) exceeds {limit} elements or {size} bytes"
+                        )
+                    if base < 0 or base + size > len(gpu):
+                        raise FormatError(
+                            f"unit: {name} stream {stream_index} {kind} buffer "
+                            f"[{base}, {base + size}) exceeds gpu.bin ({len(gpu)} bytes)"
+                        )
+                vertices = [
+                    self._decode_vertex(gpu, info.vertex_buffer_offset + i * stride,
+                                        info.components, version)
+                    for i in range(vo, vo + nv)
+                ]
+                index_start = info.index_buffer_offset + io * index_stride
+                fmt = "I" if index_stride == 4 else "H"
+                indices = struct.unpack_from(f"<{ni}{fmt}", gpu, index_start)
+                note = (
+                    f"read-only view: stream_index={stream_index} section={number} "
+                    f"material_index={section['material_index']} "
+                    f"material_slot_id={section['material_slot_id']} "
+                    f"vertex_offset={vo} num_vertices={nv} index_offset={io} num_indices={ni}"
                 )
-            payloads.append(
-                Payload(
-                    f"mesh{mesh['index']}_vertices.json",
-                    _json_bytes(vertices),
-                    view=True,
-                    note=" decoded vertex list (view)",
-                )
-            )
-            payloads.append(
-                Payload(
-                    f"mesh{mesh['index']}_indices.json",
-                    _json_bytes(indices),
-                    view=True,
-                    note="decoded index list (view)",
-                )
-            )
+                for kind, values in (("vertices", vertices), ("indices", indices)):
+                    payloads.append(
+                        Payload(f"{name}_{kind}.json", _json_bytes(values), view=True, note=note)
+                    )
         return payloads
 
     @staticmethod
@@ -926,9 +990,15 @@ class UnitCodec(ResourceCodec):
     # ------------------------------------------------------------------ #
     # encoding
     # ------------------------------------------------------------------ #
-    def encode(self, ir, payloads, entry: TocEntry, names: NameTable):
+    def encode(self, ir, payloads, entry: TocEntry, names: NameTable, *,
+               allow_unknown_version=False, warnings=None):
+        result = validate_unit(ir, payloads, allow_unknown_version=allow_unknown_version)
+        if warnings is not None:
+            warnings.extend(result["warnings"])
+        if result["errors"]:
+            raise CodecError("unit: " + "; ".join(result["errors"]))
         header = UnitHeader.parse(bytes(entry.toc_data)) if entry.toc_data else UnitHeader()
-        version = int(ir.get("version", header.version))
+        version = int(ir["version"])
 
         # keep the header bookkeeping that the IR does not model
         header_ir = ir.get("header") or {}
@@ -1330,8 +1400,6 @@ def _decode_component(raw: bytes, format_id: int, version: int) -> Any:
 
 
 def _json_bytes(value: Any) -> bytes:
-    import json
-
     return json.dumps(value, indent=1).encode("utf-8")
 
 

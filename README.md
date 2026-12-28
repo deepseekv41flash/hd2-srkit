@@ -1,7 +1,7 @@
 # srkit — Stingray 引擎资源解包/打包工具（Helldivers 2）
 
 > 纯 Python 标准库实现，无第三方依赖，不需要 Blender。
-> 在 **build 25988413** 上实测通过（17/17 自检）。
+> 0.2.0 新增 unit 离线校验、材质替换和定长字节编辑。两种编辑命令默认只预览。
 
 `srkit` 读写 Stingray 引擎的资源归档：`bundles.nxa` / legacy 三件套 / DSAR 单文件、`.patch_N`
 补丁归档、以及 `unit`(mesh) / `texture` / `material` / `bones` / `lua` 等资源类型。
@@ -23,7 +23,7 @@
 
 ```bash
 # 无依赖，直接跑
-git clone <this repo> srkit && cd srkit
+git clone https://github.com/deepseekv41flash/hd2-srkit.git srkit && cd srkit
 python -m srkit --help
 
 # 或者装成命令（可选）
@@ -40,10 +40,10 @@ srkit --help
 python -m srkit info "D:/SteamLibrary/steamapps/common/Helldivers 2/data"
 
 # 2) 列资源（可按类型过滤）
-python -m srkit list "D:/HD2/data" --type mesh --type texture --limit 20
+python -m srkit list "D:/HD2/data" --type unit --type texture --limit 20
 
 # 3) 解包成工作区（JSON 描述 + 原始 payload）
-python -m srkit unpack "D:/HD2/data" -o ./ws --type texture --decode-vertices
+python -m srkit unpack "D:/HD2/data" --package <package> --type unit -o ./ws
 
 # 4) 往返校验：解码 → 编码 → 与原始字节逐字节比较
 python -m srkit verify ./ws
@@ -58,11 +58,57 @@ python -m srkit rebuild-bundles ./repacked -o ./bundles
 python -m srkit extract "D:/HD2/data" --id <resource-id> -o out.unit
 
 # 8) 空 unit 模板 → 造新 unit（补位/换壳）
-python -m srkit emptyunit --package <patch> --name mods/mymod/unit -o out.patch_0
+python -m srkit emptyunit <patch> --retarget <resource-id> --name <package>.patch_0 -o ./out
 
 # 9) 自检（不需要游戏文件）
 python tests/selftest.py
 ```
+
+## 用合成样本预览和应用修改
+
+以下 PowerShell 示例在临时目录中创建样本包，无需游戏文件。槽 ID 和材质 ID 均为示例值。
+
+```powershell
+$root = Join-Path $env:TEMP ("srkit-" + [guid]::NewGuid())
+$ws = Join-Path $root ws
+$unit = Join-Path $ws '9ba626afa44a3aa3\resources\unit_0000000000001002'
+python tests/make_sample.py $root
+python -m srkit unpack "$root\bundled" -o $ws --decode-vertices
+python -m srkit verify $ws --json
+python -m srkit unit validate $unit --json
+python -m srkit unit set-material $unit --slot 0x77 --expect 0x1234 --material 0x1235 --json
+```
+
+预览应返回 `applied: false`，且 `changed_fields` 仅包含 `/materials/0/material_id`。确认后执行下列命令。
+
+```powershell
+python -m srkit unit set-material $unit --slot 0x77 --expect 0x1234 --material 0x1235 --apply --json
+if ($LASTEXITCODE) { throw 'Edit failed' }
+python -m srkit pack $ws -o "$root\out" --json
+if ($LASTEXITCODE) { throw 'Pack failed' }
+python -m srkit unpack "$root\out" -o "$root\readback" --type unit
+python -m srkit unit validate "$root\readback\9ba626afa44a3aa3\resources\unit_0000000000001002" --json
+```
+
+复读时应看到 `material_id` 为十进制字符串 `"4661"`。实际使用时需另外确认目标材质存在。
+
+对已知偏移的二进制段，`unit patch-raw` 要求当前整段的 SHA-256、相对偏移和等长的新旧字节。例如，以下命令只预览合成样本的 4 字节修改。
+
+```powershell
+$sha = (Get-FileHash -LiteralPath "$unit\opaque_transform_info.bin" -Algorithm SHA256).Hash
+python -m srkit unit patch-raw $unit --section transform_info --offset 52 --sha256 $sha --expect 00000000 --replace 00002842 --json
+```
+
+两种编辑命令都会在内存中检查目标 TOC 字节范围和伴随数据，再解码复核。加 `--apply` 才会备份并替换工作区文件。原始字节修改不会同步父子变换或矩阵，内部语义仍需独立确认。
+
+## 0.2.0 工作区兼容性
+
+* `unit` 是正式类型名，旧命令 `--type mesh` 仍可使用。新目录以 `unit_` 开头，旧工作区按 `package.json` 记录的路径读取。
+* `unit validate` 检查版本、布局、组件与步长、缓冲区范围、分段和材质引用。默认只写入已知版本 10800437 和 10800438。实验选项 `pack --allow-unknown-version` 保留其他校验。
+* `payloads[].mode` 区分结构化输入 `editable_structured`、原始字节 `raw_binary` 和只读导出 `derived_view`。新工作区拒绝修改 `transforms`、`customization` 快照以及已记录的顶点和索引视图。旧版无法核对的 customization 会给出警告。
+* `--decode-vertices` 按分段切片。单段保留 `mesh0_vertices.json` 等文件名，多段使用 `mesh0_section1_vertices.json` 等文件名。每个文件的 `note` 记录材质、流号和范围。
+* 打包仅包含 `package.json.entries` 列出的条目。已列出的资源缺失或编码失败会阻止该包写出。多包任务中其他包仍可成功，旧输出可能保留。脚本应检查退出码、`pack --json` 的 `ok`、`errors` 和实际输出数量。
+* 仅在显式指定 `--allow-source-fallback` 时才尝试恢复源条目。即使恢复成功，仍以退出码 1 报告 `source_fallback`，因为恢复的资源缺少本次修改。
 
 ## 能力一览
 
@@ -75,6 +121,8 @@ python tests/selftest.py
 | `container/stream_metadata.py` | `.stream` 段大小的解析与推断（Unit/Bones 归零、Texture 取 toc 体） |
 | `container/unit_refs.py` | unit / material 内部引用的列举与重写 |
 | `container/empty_unit.py` | 空 unit 模板抽取、克隆、审计、消毒 |
+| `resources/unit_validation.py` | 编码前检查 unit 结构和必要载荷，返回错误与警告 |
+| `unit_tools.py` | `inspect_unit`、`set_material` 和 `patch_raw`，支持预览、备份和读回复核 |
 | `resources/*` | `unit`(mesh/顶点/骨骼)、`texture`、`material`、`bones`、`lua` 编解码，其余类型 raw 回退 |
 | `util/ids.py` | Stingray 名称哈希（Murmur32/64）、类型名表、资源 ID 解析 |
 | `util/hashing.py` | 引擎侧 djb2-33 等哈希 |
@@ -93,7 +141,18 @@ ok    stream-metadata / unit-refs / empty-unit
 all checks passed      # 17 checks
 ```
 
-全部离线、自带夹具，**不需要游戏文件**。
+新增的 36 项回归测试也自带夹具，可与上面的 17 项自检一起离线运行。
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+可选的真实数据检查从本机归档读取样本。第一条命令比较未编辑往返。第二条在内存中分别改动灯光强度、材质 ID、闲置槽 ID、LOD 和分段材质索引，并比较预期字节和复读值。两者均不安装 mod，也不验证实机加载。
+
+```bash
+python -m srkit check <data> --type unit --limit 400 --json -
+python tests/validate_unit_edits.py <data> --json edits.json
+```
 
 ## 跨版本
 

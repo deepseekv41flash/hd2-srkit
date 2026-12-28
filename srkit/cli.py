@@ -18,12 +18,14 @@ from .errors import SrkitError
 from .resources import codec_names, decode_entry, encode_entry, get_codec, registered_types
 from .util.ids import (
     NameTable,
+    TYPE_ALIASES,
     TYPE_NAMES,
     parse_resource_id,
     type_name,
 )
 from .util.hashing import murmur32_hash, murmur64_hash
 from . import workspace as ws
+from .unit_tools import run_unit
 
 DEFAULT_CHUNK_SIZE = 0x40000
 DEFAULT_MAX_BUNDLE = 0x40000000
@@ -67,8 +69,9 @@ def parse_type_filter(values: list[str] | None, names: NameTable) -> list[int] |
     if not values:
         return None
     result: list[int] = []
-    lookup = {name: type_id for type_id, name in TYPE_NAMES.items()}
-    lookup.update({names.type_name(type_id): type_id for type_id in TYPE_NAMES})
+    lookup = {names.type_name(type_id): type_id for type_id in TYPE_NAMES}
+    lookup.update(TYPE_ALIASES)
+    lookup.update({name: type_id for type_id, name in TYPE_NAMES.items()})
     for value in values:
         text = value.strip()
         if text in lookup:
@@ -236,24 +239,34 @@ def cmd_unpack(args) -> int:
 
 def cmd_pack(args) -> int:
     names = load_names(args)
-    if args.name and args.package and len(args.package) > 1:
-        print("error: --name only works when a single package is packed", file=sys.stderr)
-        return 2
-    totals = ws.pack(
-        workspace=args.workspace,
-        out_dir=args.output,
-        names=names,
-        source=args.source,
-        compress=args.compress,
-        chunk_size=args.chunk_size,
-        packages=args.package,
-        output_name=args.name,
-        log=Log(args.quiet),
-    )
+    try:
+        totals = ws.pack(
+            workspace=args.workspace,
+            out_dir=args.output,
+            names=names,
+            source=args.source,
+            compress=args.compress,
+            chunk_size=args.chunk_size,
+            packages=args.package,
+            output_name=args.name,
+            allow_source_fallback=args.allow_source_fallback,
+            allow_unknown_version=args.allow_unknown_version,
+            log=Log(args.quiet),
+        )
+    except (SrkitError, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        if args.json:
+            print(json.dumps({"ok": False, "errors": 1, "warnings": [],
+                              "details": [{"status": "failed", "error": str(error)}]}))
+            return 2
+        raise SrkitError(f"cannot pack {args.workspace}: {error}") from error
+    if args.json:
+        print(json.dumps(totals, indent=1))
+        return int(bool(totals["errors"]))
     print(
-        f"packed {totals['packages']} package(s), {totals['entries']} entrie(s): "
-        f"{totals['reencoded']} re-encoded, {totals['copied']} copied, "
-        f"{totals['errors']} error(s) -> {args.output}"
+        f"{totals['packages']} package(s) written, {totals['failed_packages']} blocked, "
+        f"{totals['skipped']} skipped, {totals['reencoded']} resource(s) re-encoded, "
+        f"{totals['copied']} restored from source, {totals['errors']} error(s)"
+        + (f" -> {args.output}" if totals["packages"] else "")
     )
     return 0 if totals["errors"] == 0 else 1
 
@@ -674,9 +687,38 @@ def build_parser() -> argparse.ArgumentParser:
     pack.add_argument("--name", help="output package name, e.g. 9ba626afa44a3aa3.patch_0")
     pack.add_argument("--compress", action="store_true", help="wrap output in DSAR containers")
     pack.add_argument("--chunk-size", type=int, default=DEFAULT_CHUNK_SIZE)
+    pack.add_argument("--allow-source-fallback", action="store_true",
+                      help="recover failed entries from the source (still exits with error)")
+    pack.add_argument("--allow-unknown-version", action="store_true",
+                      help="attempt encoding unsupported unit versions at your own risk")
+    pack.add_argument("--json", action="store_true", help="write a JSON result to stdout")
     pack.add_argument("--quiet", action="store_true")
     add_common(pack)
     pack.set_defaults(func=cmd_pack)
+
+    unit = sub.add_parser("unit", help="validate or edit an unpacked unit offline")
+    actions = unit.add_subparsers(dest="action", required=True)
+    validate = actions.add_parser("validate", help="inspect, encode and check readback")
+    raw = actions.add_parser("patch-raw", help="preview an equal-length opaque byte edit")
+    material = actions.add_parser("set-material", help="preview a material FileID change")
+    for action in (validate, raw, material):
+        action.add_argument("resource", help="unit resource directory or resource.json")
+        action.add_argument("--json", action="store_true", help="emit compact JSON")
+        action.set_defaults(func=run_unit)
+    for action in (raw, material):
+        action.add_argument("--apply", action="store_true",
+                            help="back up and replace the workspace file after validation")
+    raw.add_argument("--section", required=True, help="opaque section key, e.g. transform_info")
+    raw.add_argument("--sha256", required=True, help="full current section SHA-256")
+    raw.add_argument("--offset", type=lambda s: int(s, 0), required=True,
+                     help="byte offset relative to the section (decimal or 0x...)")
+    raw.add_argument("--expect", required=True, help="expected original bytes in hex")
+    raw.add_argument("--replace", required=True, help="replacement bytes in hex")
+    material.add_argument("--slot", type=lambda s: int(s, 0), required=True, help="slot ID")
+    material.add_argument("--expect", type=lambda s: int(s, 0), required=True,
+                          help="expected original material FileID")
+    material.add_argument("--material", type=lambda s: int(s, 0), required=True,
+                          help="new material FileID")
 
     verify = sub.add_parser("verify", help="re-encode and compare against the source")
     verify.add_argument("workspace")

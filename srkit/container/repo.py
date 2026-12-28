@@ -130,8 +130,10 @@ class Repository:
         if self.kind == "bundled":
             # keep the database order for the entries that exist, then append
             # anything the index knows but the database does not list
-            declared = [name for name in self.declared_package_names() if name in set(names)]
-            names = declared + [name for name in names if name not in set(declared)]
+            available = set(names)
+            declared = [name for name in self.declared_package_names() if name in available]
+            known = set(declared)
+            names = declared + [name for name in names if name not in known]
         return names
 
     @staticmethod

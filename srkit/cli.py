@@ -28,6 +28,7 @@ from . import workspace as ws
 from .unit_tools import run_unit
 from .mesh_tools import register_mesh_commands
 from .surface_tools import register_surface_commands
+from .resource_tools import register_resource_commands
 
 DEFAULT_CHUNK_SIZE = 0x40000
 DEFAULT_MAX_BUNDLE = 0x40000000
@@ -702,6 +703,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_surface_commands(sub)
     unit = sub.add_parser("unit", help="validate or edit an unpacked unit offline")
     actions = unit.add_subparsers(dest="action", required=True)
+    register_resource_commands(sub, actions)
     validate = actions.add_parser("validate", aliases=["inspect"], help="inspect, encode and check readback")
     light = actions.add_parser("set-light", help="preview a light intensity change")
     raw = actions.add_parser("patch-raw", help="preview an equal-length opaque byte edit")

@@ -1,4 +1,4 @@
-"""Checked texture references and same-layout DDS edits in an unpacked workspace."""
+"""Checked material and same-layout DDS edits in an unpacked workspace."""
 
 from __future__ import annotations
 
@@ -8,14 +8,15 @@ from pathlib import Path
 
 from .container.package import TocEntry
 from .errors import CodecError, SrkitError
+from .material_variables import describe_variables, plan_change
 from .resources import decode_entry, encode_entry
 from .resources.texture import DDS_HEADER_SIZE, TextureCodec, dxgi_block_size
-from .unit_tools import _finish, _replace, _sha
+from .unit_tools import _finish, _json_bytes, _replace, _sha
 from .util.binary import StreamError
 from .util.ids import NameTable, TYPE_MATERIAL, TYPE_TEXTURE
 from .workspace import RESOURCE_FILE, _read_resource
 
-__all__ = ["inspect_material", "set_texture", "inspect_texture", "replace_dds",
+__all__ = ["inspect_material", "set_variable", "set_texture", "inspect_texture", "replace_dds",
            "register_surface_commands"]
 
 _DDS = "texture.dds"
@@ -60,9 +61,14 @@ def _checked(ir, payloads):
     return blobs, decoded
 
 
-def inspect_material(resource) -> dict:
+def inspect_material(resource, *, names=None) -> dict:
     path, ir, payloads = _load(resource, "material")
-    _checked(ir, payloads)
+    _, decoded = _checked(ir, payloads)
+    variables = describe_variables(ir, decoded.ir, payloads["values.bin"], names)
+    warnings = [f"shader_variables[{v['index']}]: {v['reason']}"
+                for v in variables if not v["editable"]]
+    if any("name_conflict" in v for v in variables):
+        warnings.append("Shader variable names differ between the hashlist and workspace.")
     return {
         "ok": True, "path": str(path), "file_id": ir["file_id"],
         "parent_material_id": ir["parent_material_id"],
@@ -72,8 +78,42 @@ def inspect_material(resource) -> dict:
             for i, t in enumerate(ir["textures"])
         ],
         "shader_variable_count": len(ir["shader_variables"]),
-        "errors": [], "warnings": [],
+        "shader_variables": variables,
+        "errors": [], "warnings": warnings,
     }
+
+
+def set_variable(resource, expected, value, *, name=None, var_id=None, index=None,
+                 component=None, names=None, apply=False) -> dict:
+    """Patch a JSON overlay, verifying its effective TOC bytes and all companions."""
+    path, ir, payloads = _load(resource, "material")
+    original = path.read_bytes()
+    if json.loads(original) != ir:
+        raise CodecError("resource.json changed during read")
+    before, decoded = _checked(ir, payloads)
+    rows = describe_variables(ir, decoded.ir, payloads["values.bin"], names)
+    row, updated, delta, old, new = plan_change(
+        rows, expected, value, name=name, var_id=var_id, index=index, component=component)
+    i = row["index"]
+    # Leave values_hex tied to the original values.bin bytes. The codec uses
+    # that snapshot to distinguish an intentional JSON overlay from a no-op.
+    ir["shader_variables"][i]["values"] = updated
+    edited = _json_bytes(ir, original)
+    after, check = _checked(json.loads(edited), payloads)
+    if check.ir["shader_variables"][i]["values_hex"] != struct.pack(f"<{len(updated)}f", *updated).hex():
+        raise CodecError("shader variable readback failed")
+    if apply and _load(resource, "material")[2] != payloads:
+        raise CodecError("material payloads changed during edit")
+    base = 0x88 + 12 * len(ir["textures"]) + 20 * len(rows)
+    field = f"/shader_variables/{i}/values"
+    if component is not None:
+        field += f"/{component}"
+    warnings = ["All users of this material ID see the change. Check sharing and shader semantics."]
+    result = _finish(path, original, edited, before, after, base + row["offset"] + delta,
+                     old, new, field, warnings, apply)
+    result.update(file_id=ir["file_id"], index=i, id=row["id"], name=row["name"],
+                  component=component, values_before=row["values"], values_after=updated)
+    return result
 
 
 def set_texture(resource, slot: int, expected: int, texture: int, *, apply=False) -> dict:
@@ -231,12 +271,18 @@ def replace_dds(resource, dds, sha256: str, *, apply=False) -> dict:
 
 def _run(args):
     try:
-        if args.action == "set-texture":
+        if args.action == "set-variable":
+            from .cli import load_names
+            report = set_variable(args.resource, args.expect, args.value, name=args.name,
+                                  var_id=args.id, index=args.index, component=args.component,
+                                  names=load_names(args), apply=args.apply)
+        elif args.action == "set-texture":
             report = set_texture(args.resource, args.slot, args.expect, args.texture, apply=args.apply)
         elif args.action == "replace-dds":
             report = replace_dds(args.resource, args.dds, args.sha256, apply=args.apply)
         elif args.command == "material":
-            report = inspect_material(args.resource)
+            from .cli import load_names
+            report = inspect_material(args.resource, names=load_names(args))
         else:
             report = inspect_texture(args.resource)
     except (SrkitError, StreamError, OSError, KeyError, IndexError, AttributeError, TypeError,
@@ -248,22 +294,41 @@ def _run(args):
 
 def register_surface_commands(sub):
     for kind, edit, label in (
-        ("material", "set-texture", "texture references"),
+        ("material", "set-texture", "material variables and texture references"),
         ("texture", "replace-dds", "same-layout DX10 DDS pixels"),
     ):
         group = sub.add_parser(kind, help=f"inspect and edit {label} in a workspace")
         actions = group.add_subparsers(dest="action", required=True)
         inspect = actions.add_parser("inspect", help=f"inspect {label}")
-        modify = actions.add_parser(edit, help=f"preview changes to {label}")
+        modify = actions.add_parser(edit, help="preview a texture reference change" if kind == "material"
+                                    else f"preview changes to {label}")
         for action in (inspect, modify):
             action.add_argument("resource", help=f"{kind} resource directory or resource.json")
             action.add_argument("--json", action="store_true", help="emit compact JSON")
             action.set_defaults(func=_run)
         modify.add_argument("--apply", action="store_true", help="back up and update workspace files")
         if kind == "material":
+            variable = actions.add_parser("set-variable", help="preview a float32 scalar or vector edit")
+            variable.add_argument("resource", help="material resource directory or resource.json")
+            selector = variable.add_mutually_exclusive_group(required=True)
+            selector.add_argument("--name", help="exact shader variable name")
+            selector.add_argument("--id", type=lambda s: int(s, 0), help="variable ID (decimal or 0x...)")
+            selector.add_argument("--index", type=int, help="zero-based shader variable index")
+            variable.add_argument("--component", type=int, help="zero-based vector component")
+            variable.add_argument("--expect", nargs="+", type=float, required=True, help="current values")
+            variable.add_argument("--value", nargs="+", type=float, required=True, help="new values")
+            variable.add_argument("--apply", action="store_true", help="back up and replace resource.json")
+            variable.add_argument("--json", action="store_true", help="emit compact JSON")
+            variable.set_defaults(func=_run)
+            for action in (inspect, variable):
+                action.add_argument("--hashlists", help="directory containing shadervariables.txt")
             for flag, meaning in (("slot", "uint32 slot key (textures[].unknown)"),
                                   ("expect", "current texture FileID"), ("texture", "new texture FileID")):
                 modify.add_argument("--" + flag, type=lambda s: int(s, 0), required=True, help=meaning)
         else:
+            from .channel_pack import register_channel_command
+            from .texture_convert import register_convert
+            register_channel_command(actions)
+            register_convert(actions)
             modify.add_argument("--dds", required=True, help="replacement DX10 DDS file")
             modify.add_argument("--sha256", required=True, help="current texture.dds SHA-256 from inspect")

@@ -1,13 +1,13 @@
 """srkit - a standalone Stingray resource packer/unpacker.
 
-Pure python (stdlib only), no Blender dependency.
+The core uses the Python standard library. Image tools and Blender are optional.
 See ``docs/srkit-design.md`` for the architecture and ``docs/stingray-format.md``
 for the on-disk formats.
 """
 
 from __future__ import annotations
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 from .errors import SrkitError, FormatError, CodecError, ValidationError, UnsupportedError
 from .container.repo import Repository

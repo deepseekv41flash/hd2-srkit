@@ -1,9 +1,19 @@
 # srkit — Stingray 引擎资源解包/打包工具（Helldivers 2）
 
-> **0.3.0** 新增原网格位置和 UV 写回、七视图预览、几何与装配点检查、灯光编辑、材质贴图引用及 DDS 替换。
+> **0.4.0** 支持从 Unit 追到贴图、反查共享资源、对比 LOD、修改着色器参数、组合通道和生成 DDS。
 > 核心仅用 Python 标准库。处理 `.blend` 和渲染预览才调用外部 Blender。工作区编辑默认预览，加 `--apply` 才会备份并写入。
 
 从[三材质装备箱示例](docs/meshes.md)开始试跑 `mesh inspect / export / validate / preview / import`，无需游戏文件。也可以直接查看[材质与 DDS 处理](docs/surfaces.md)。
+
+## 0.4.0 资源工作流
+
+| 任务 | 命令和指南 |
+|---|---|
+| 改色前先查使用范围 | [unit dependencies、resource references 与可复用的 resource index](docs/dependencies.md) |
+| 确认不同距离使用的网格、分段、槽和 UV | [mesh lod-report](docs/lod-report.md) |
+| 只改现有材质的标量、向量或单个分量 | [material inspect 与 material set-variable](docs/material-variables.md) |
+| 合成 Advanced、Basic、Basic+ 或自定义 RGBA | [texture pack-channels](docs/channel-packing.md) |
+| 转为 DX10 DDS，生成 mip，压缩并比对目标布局 | [texture convert](docs/texture-convert.md) |
 
 `srkit` 读写 Stingray 引擎的资源归档：`bundles.nxa` / legacy 三件套 / DSAR 单文件、`.patch_N`
 补丁归档、以及 `unit`(mesh) / `texture` / `material` / `bones` / `lua` 等资源类型。
@@ -33,7 +43,7 @@ pip install -e .
 srkit --help
 ```
 
-需要 Python ≥ 3.10（仅标准库）。
+核心需要 Python ≥ 3.10。通道组合另装 Pillow，可用 `python -m pip install -e ".[images]"`。格式转换需外部 DirectXTex `texconv`，可用 `--texconv PATH` 指定。
 
 ## 快速开始
 

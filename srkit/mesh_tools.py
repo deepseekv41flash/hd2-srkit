@@ -10,6 +10,7 @@ from pathlib import Path
 from . import blender_bridge
 from .errors import CodecError, SrkitError
 from .geometry import validate_mesh
+from .lod_report import lod_report
 from .mesh_io import WorkspaceMesh
 from .unit_tools import _encode, _load, _readback
 from .util.binary import StreamError
@@ -86,6 +87,8 @@ def _run(args):
     action = args.action
     if action == "inspect":
         return inspect_meshes(args.resource)
+    if action == "lod-report":
+        return lod_report(args.resource, reference=args.reference)
     if action == "set-triangle":
         mesh = WorkspaceMesh.open(args.resource, args.mesh)
         return mesh.set_triangle(args.section, args.triangle, args.expect, args.indices,
@@ -138,16 +141,18 @@ def register_mesh_commands(sub):
     mesh = sub.add_parser("mesh", help="inspect, preview and edit fixed-layout unit geometry")
     actions = mesh.add_subparsers(dest="action", required=True)
     inspect = actions.add_parser("inspect", help="list meshes, LODs, material slots and streams")
+    lod = actions.add_parser("lod-report", help="trace slots, UVs and geometry across LODs")
+    lod.add_argument("--reference", type=Path, help="compare with an unpacked copy of the same Unit")
     export = actions.add_parser("export", help="export an editable .json or .blend")
     validate = actions.add_parser("validate", help="check geometry and optional assembly constraints")
     preview = actions.add_parser("preview", help="render seven views using headless Blender")
     load = actions.add_parser("import", help="preview or apply positions and UVs to gpu.bin")
     transform = actions.add_parser("transform", help="scale about a pivot, then translate a mesh")
     face = actions.add_parser("set-triangle", help="change one index triple using exported vertex IDs")
-    for command in (inspect, export, validate, preview, load, transform, face):
+    for command in (inspect, lod, export, validate, preview, load, transform, face):
         command.add_argument("--json", action="store_true", help="emit compact JSON")
         command.set_defaults(func=run_mesh)
-    for command in (inspect, load, transform, face):
+    for command in (inspect, lod, load, transform, face):
         command.add_argument("resource", help="unpacked Unit directory or resource.json")
     for command in (export, validate, preview, load):
         command.add_argument("input", type=Path, help="mesh .json or .blend" if command == load

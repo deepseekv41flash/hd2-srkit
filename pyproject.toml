@@ -4,13 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "srkit"
-version = "0.3.0"
-description = "Standalone unpacker/packer for Stingray engine resources (Helldivers 2), stdlib only"
+version = "0.4.0"
+description = "Standalone toolkit for Stingray engine resources (Helldivers 2)"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "deepseekv41flash" }]
 keywords = ["stingray", "helldivers2", "resources", "unpacker", "packer", "modding"]
+
+[project.optional-dependencies]
+images = ["Pillow>=10"]
 
 [project.scripts]
 srkit = "srkit.cli:main"

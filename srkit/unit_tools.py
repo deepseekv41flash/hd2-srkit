@@ -17,7 +17,7 @@ from .util.binary import StreamError
 from .util.ids import NameTable, TYPE_UNIT
 from .workspace import RESOURCE_FILE, _read_resource
 
-__all__ = ["inspect_unit", "patch_raw", "set_material"]
+__all__ = ["inspect_unit", "patch_raw", "set_light", "set_material"]
 
 
 def _sha(data: bytes) -> str:
@@ -64,6 +64,10 @@ def inspect_unit(resource) -> dict:
         ok=True,
         sizes=dict(zip(("toc", "gpu", "stream"), map(len, blobs))),
         counts={k: len(decoded.get(k, [])) for k in ("streams", "meshes", "lights", "transforms")},
+        lights=[{"index": i, "name_hash": light["name_hash"], "type": light["type"],
+                 "bone_index": light["bone_index"], "color": light["color"],
+                 "intensity": light["intensity"]}
+                for i, light in enumerate(decoded["lights"])],
         materials=[{"slot_id": m["slot_id"], "material_id": m["material_id"]}
                    for m in decoded["materials"]],
         opaque_sections=decoded["opaque_sections"],
@@ -148,12 +152,57 @@ def patch_raw(resource, section: str, offset: int, expected: bytes, replacement:
                    f"{name}[{offset}:{end}]", warnings, apply)
 
 
-def set_material(resource, slot: int, expected: int, material: int, *, apply=False) -> dict:
-    """Change one unambiguous material FileID. Keep the slot and mesh bindings intact."""
+def _load_json_edit(resource):
     path, ir, payloads = _load(resource)
     original = path.read_bytes()
     if json.loads(original) != ir:
         raise CodecError("resource.json changed during read")
+    return path, ir, payloads, original
+
+
+def _json_bytes(ir, original):
+    newline = "\r\n" if b"\r\n" in original else "\n"
+    return (json.dumps(ir, indent=1, ensure_ascii=False) + "\n").replace("\n", newline).encode()
+
+
+def _intensity_bits(value):
+    if type(value) not in (int, float) or not 0 <= value <= float.fromhex("0x1.fffffep127"):
+        raise CodecError("light intensity must be a finite, non-negative float32")
+    bits = struct.pack("<f", value)
+    if value and not struct.unpack("<f", bits)[0]:
+        raise CodecError("light intensity underflows float32")
+    return bits
+
+
+def set_light(resource, index: int, expected: float, intensity: float, *, apply=False) -> dict:
+    """Change one light's intensity, comparing and reporting stored float32 values."""
+    path, ir, payloads, original = _load_json_edit(resource)
+    if type(index) is not int or not 0 <= index < len(ir.get("lights", [])):
+        raise CodecError(f"light index {index!r} out of range")
+    light = ir["lights"][index]
+    old, new = _intensity_bits(expected), _intensity_bits(intensity)
+    if _intensity_bits(light["intensity"]) != old:
+        raise CodecError(f"light {index}: expected intensity does not match")
+    before = _encode(ir, payloads, [])
+    # LightList has a 16-byte header. Each 112-byte Light begins with
+    # name_hash, bone_index and three color floats, then intensity.
+    offset = UnitHeader.parse(before[0]).light_list_offset + 16 + 112 * index + 20
+    light["intensity"] = struct.unpack("<f", new)[0]
+    edited = _json_bytes(ir, original)
+    warnings = []
+    after = _encode(ir, payloads, warnings)
+    decoded, _ = _readback(ir, after)
+    if _intensity_bits(decoded["lights"][index]["intensity"]) != new:
+        raise CodecError("light intensity readback failed")
+    result = _finish(path, original, edited, before, after, offset, old, new,
+                     f"/lights/{index}/intensity", warnings, apply)
+    result.update(intensity_before=struct.unpack("<f", old)[0], intensity_after=light["intensity"])
+    return result
+
+
+def set_material(resource, slot: int, expected: int, material: int, *, apply=False) -> dict:
+    """Change one unambiguous material FileID. Keep the slot and mesh bindings intact."""
+    path, ir, payloads, original = _load_json_edit(resource)
     before = _encode(ir, payloads, [])
     matches = [i for i, m in enumerate(ir["materials"]) if int(m["slot_id"]) == slot]
     if len(matches) != 1:
@@ -164,8 +213,7 @@ def set_material(resource, slot: int, expected: int, material: int, *, apply=Fal
         raise CodecError(f"slot {slot}: expected material ID does not match")
     item["material_id"] = str(material)
     item["material_name"] = ""  # the previous display name is no longer applicable
-    newline = "\r\n" if b"\r\n" in original else "\n"
-    edited = (json.dumps(ir, indent=1, ensure_ascii=False) + "\n").replace("\n", newline).encode()
+    edited = _json_bytes(ir, original)
     warnings = []
     after = _encode(ir, payloads, warnings)
     decoded, _ = _readback(ir, after)
@@ -180,8 +228,11 @@ def set_material(resource, slot: int, expected: int, material: int, *, apply=Fal
 
 def run_unit(args) -> int:
     try:
-        if args.action == "validate":
+        if args.action in ("validate", "inspect"):
             report = inspect_unit(args.resource)
+        elif args.action == "set-light":
+            report = set_light(args.resource, args.index, args.expect, args.intensity,
+                               apply=args.apply)
         elif args.action == "patch-raw":
             report = patch_raw(args.resource, args.section, args.offset, bytes.fromhex(args.expect),
                                bytes.fromhex(args.replace), args.sha256, apply=args.apply)

@@ -26,6 +26,8 @@ from .util.ids import (
 from .util.hashing import murmur32_hash, murmur64_hash
 from . import workspace as ws
 from .unit_tools import run_unit
+from .mesh_tools import register_mesh_commands
+from .surface_tools import register_surface_commands
 
 DEFAULT_CHUNK_SIZE = 0x40000
 DEFAULT_MAX_BUNDLE = 0x40000000
@@ -696,18 +698,24 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(pack)
     pack.set_defaults(func=cmd_pack)
 
+    register_mesh_commands(sub)
+    register_surface_commands(sub)
     unit = sub.add_parser("unit", help="validate or edit an unpacked unit offline")
     actions = unit.add_subparsers(dest="action", required=True)
-    validate = actions.add_parser("validate", help="inspect, encode and check readback")
+    validate = actions.add_parser("validate", aliases=["inspect"], help="inspect, encode and check readback")
+    light = actions.add_parser("set-light", help="preview a light intensity change")
     raw = actions.add_parser("patch-raw", help="preview an equal-length opaque byte edit")
     material = actions.add_parser("set-material", help="preview a material FileID change")
-    for action in (validate, raw, material):
+    for action in (validate, raw, material, light):
         action.add_argument("resource", help="unit resource directory or resource.json")
         action.add_argument("--json", action="store_true", help="emit compact JSON")
         action.set_defaults(func=run_unit)
-    for action in (raw, material):
+    for action in (raw, material, light):
         action.add_argument("--apply", action="store_true",
                             help="back up and replace the workspace file after validation")
+    light.add_argument("--index", required=True, type=int, help="zero-based light index")
+    light.add_argument("--expect", required=True, type=float, help="expected intensity")
+    light.add_argument("--intensity", required=True, type=float, help="new non-negative intensity")
     raw.add_argument("--section", required=True, help="opaque section key, e.g. transform_info")
     raw.add_argument("--sha256", required=True, help="full current section SHA-256")
     raw.add_argument("--offset", type=lambda s: int(s, 0), required=True,

@@ -7,7 +7,7 @@ for the on-disk formats.
 
 from __future__ import annotations
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 from .errors import SrkitError, FormatError, CodecError, ValidationError, UnsupportedError
 from .container.repo import Repository
@@ -16,6 +16,7 @@ from .container.dsar import DsarFile
 from .container.bundle import BundleIndex, BundleSet
 from .resources import decode_entry, encode_entry, registered_types, Payload, DecodedResource
 from .resources.unit_validation import validate_unit
+from .geometry import validate_mesh
 from .util.ids import NameTable, TYPE_NAMES, parse_resource_id, type_name
 from .workspace import pack, unpack, verify
 
@@ -30,5 +31,5 @@ __all__ = [
     # helpers
     "NameTable", "TYPE_NAMES", "parse_resource_id", "type_name",
     # pipeline
-    "unpack", "pack", "verify",
+    "unpack", "pack", "verify", "validate_mesh",
 ]

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "srkit"
-version = "0.2.0"
+version = "0.3.0"
 description = "Standalone unpacker/packer for Stingray engine resources (Helldivers 2), stdlib only"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -16,7 +16,7 @@ keywords = ["stingray", "helldivers2", "resources", "unpacker", "packer", "moddi
 srkit = "srkit.cli:main"
 
 [project.urls]
-Notes = "https://github.com/deepseekv41flash/hd2-25988413"
+Repository = "https://github.com/deepseekv41flash/hd2-srkit"
 
 [tool.setuptools]
 packages = ["srkit", "srkit.container", "srkit.resources", "srkit.util"]

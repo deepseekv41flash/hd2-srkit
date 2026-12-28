@@ -1,7 +1,9 @@
 # srkit — Stingray 引擎资源解包/打包工具（Helldivers 2）
 
-> 纯 Python 标准库实现，无第三方依赖，不需要 Blender。
-> 0.2.0 新增 unit 离线校验、材质替换和定长字节编辑。两种编辑命令默认只预览。
+> **0.3.0** 新增原网格位置和 UV 写回、七视图预览、几何与装配点检查、灯光编辑、材质贴图引用及 DDS 替换。
+> 核心仅用 Python 标准库。处理 `.blend` 和渲染预览才调用外部 Blender。工作区编辑默认预览，加 `--apply` 才会备份并写入。
+
+从[三材质装备箱示例](docs/meshes.md)开始试跑 `mesh inspect / export / validate / preview / import`，无需游戏文件。也可以直接查看[材质与 DDS 处理](docs/surfaces.md)。
 
 `srkit` 读写 Stingray 引擎的资源归档：`bundles.nxa` / legacy 三件套 / DSAR 单文件、`.patch_N`
 补丁归档、以及 `unit`(mesh) / `texture` / `material` / `bones` / `lua` 等资源类型。
@@ -122,7 +124,10 @@ python -m srkit unit patch-raw $unit --section transform_info --offset 52 --sha2
 | `container/unit_refs.py` | unit / material 内部引用的列举与重写 |
 | `container/empty_unit.py` | 空 unit 模板抽取、克隆、审计、消毒 |
 | `resources/unit_validation.py` | 编码前检查 unit 结构和必要载荷，返回错误与警告 |
-| `unit_tools.py` | `inspect_unit`、`set_material` 和 `patch_raw`，支持预览、备份和读回复核 |
+| `unit_tools.py` | `inspect_unit`、`set_light`、`set_material` 和 `patch_raw`，支持预览、备份和读回复核 |
+| `mesh_io.py`、`geometry.py` | 固定布局网格交换、几何检查、顶点位移约束、定长索引编辑 |
+| `blender_bridge.py` | Blender 后台导入导出、材质分段示意、七视图检查 |
+| `surface_tools.py` | 材质贴图引用与同布局 DX10 DDS 像素替换 |
 | `resources/*` | `unit`(mesh/顶点/骨骼)、`texture`、`material`、`bones`、`lua` 编解码，其余类型 raw 回退 |
 | `util/ids.py` | Stingray 名称哈希（Murmur32/64）、类型名表、资源 ID 解析 |
 | `util/hashing.py` | 引擎侧 djb2-33 等哈希 |
@@ -141,7 +146,7 @@ ok    stream-metadata / unit-refs / empty-unit
 all checks passed      # 17 checks
 ```
 
-新增的 36 项回归测试也自带夹具，可与上面的 17 项自检一起离线运行。
+回归测试自带夹具。要启用实际的 Blender 集成测试，可先在 PowerShell 中执行 `$env:SRKIT_TEST_BLENDER='1'`。
 
 ```bash
 python -m unittest discover -s tests -v

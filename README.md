@@ -1,9 +1,17 @@
 # srkit — Stingray 引擎资源解包/打包工具（Helldivers 2）
 
-> **0.5.0** 可以为指定的 Unit 材质槽生成独立材质和贴图，预检新 ID 与依赖，只打包目标 Unit 和所选副本。
+> **0.6.0** 支持重建现有 Unit 网格的 GPU 缓冲、在 Blender 中增删顶点和面、编辑挂点位置，以及只读核对 Physics 节点。
 > 核心仅用 Python 标准库。处理 `.blend` 和渲染预览才调用外部 Blender。工作区编辑默认预览，加 `--apply` 才会备份并写入。
 
 从[三材质装备箱示例](docs/meshes.md)开始试跑 `mesh inspect / export / validate / preview / import`，无需游戏文件。也可以直接查看[材质与 DDS 处理](docs/surfaces.md)。
+
+## 0.6.0 新拓扑和挂点
+
+* [网格重建](docs/mesh-rebuild.md)介绍 `mesh rebuild`、多网格联改、预览摘要、备份与复读。只调整现有坐标或 UV 时仍可用 `mesh import`。
+* [Blender 拓扑编辑](docs/blender-rebuild.md)和[顶点模板、法线及权重](docs/rebuild-vertices.md)说明继承哪些属性、如何检查新顶点。可用 `python tests/make_rebuild_demo.py demo --verify --views` 生成合成装备箱并验证加装提手的全过程。
+* [挂点和节点树](docs/transforms.md)介绍 `transform list`、`transform set-position` 和可选的 `--physics` 联查。
+
+可同时替换多个已有网格。保留原分段、材质、骨骼索引和 LOD 表。暂不新增 LOD 层级或创建 Physics。
 
 ## 0.5.0 局部换色与独立变体
 
@@ -143,6 +151,8 @@ python -m srkit unit patch-raw $unit --section transform_info --offset 52 --sha2
 | `resources/unit_validation.py` | 编码前检查 unit 结构和必要载荷，返回错误与警告 |
 | `unit_tools.py` | `inspect_unit`、`set_light`、`set_material` 和 `patch_raw`，支持预览、备份和读回复核 |
 | `mesh_io.py`、`geometry.py` | 固定布局网格交换、几何检查、顶点位移约束、定长索引编辑 |
+| `mesh_rebuild.py`、`rebuild_buffers.py`、`rebuild_vertices.py` | 模板顶点、重建索引、多流搬迁与复读 |
+| `transform_tools.py`、`transform_physics.py` | 挂点局部平移、子树矩阵更新与物理节点核对 |
 | `blender_bridge.py` | Blender 后台导入导出、材质分段示意、七视图检查 |
 | `surface_tools.py` | 材质贴图引用与同布局 DX10 DDS 像素替换 |
 | `resources/*` | `unit`(mesh/顶点/骨骼)、`texture`、`material`、`bones`、`lua` 编解码，其余类型 raw 回退 |

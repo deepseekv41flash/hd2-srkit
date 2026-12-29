@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .errors import CodecError
 
-__all__ = ["export_blend", "read_blend", "preview"]
+__all__ = ["export_blend", "read_blend", "read_rebuild", "preview"]
 
 
 def _run(job, folder, blender):
@@ -78,11 +78,24 @@ def export_blend(document: dict, output: Path, *, blender=None) -> dict:
 
 def read_blend(path: Path, *, blender=None) -> dict:
     """Read a trusted .blend made by export_blend, returning the edited mesh document."""
+    return _read_file(path, {"action": "read"}, blender)
+
+
+def read_rebuild(path: Path, reference: dict, *, blender=None) -> dict:
+    """Read changed topology against the current WorkspaceMesh.document.
+
+    Each result section maps its output vertices to source templates via
+    template_indices. The caller still validates and encodes the GPU layout.
+    """
+    return _read_file(path, {"action": "rebuild", "reference": reference}, blender)
+
+
+def _read_file(path, job, blender):
     path = Path(path).resolve(strict=True)
     if path.suffix.lower() != ".blend" or not path.is_file():
         raise CodecError("Blender import requires a .blend file")
     with tempfile.TemporaryDirectory(prefix="srkit-") as tmp:
-        result = _run(dict(action="read", path=str(path)), Path(tmp), blender)
+        result = _run(dict(job, path=str(path)), Path(tmp), blender)
     return result["document"]
 
 

@@ -70,7 +70,7 @@ def _fingerprint(triangles):
     return hashlib.sha256(json.dumps(triangles, separators=(",", ":")).encode()).hexdigest()
 
 
-def _embed_manifest(doc):
+def _manifest(doc):
     # Text.write can be quadratic on multi-megabyte lines. Leave geometry in the
     # Blender meshes and store only invariant counts and the original index hash.
     sections = []
@@ -80,18 +80,26 @@ def _embed_manifest(doc):
         section["topology_sha256"] = _fingerprint(section.pop("triangles"))
         section["uv_count"] = len(section.pop("uv_layers"))
         sections.append(section)
-    manifest = dict(doc, sections=sections)
-    bpy.data.texts.new(SOURCE).from_string(json.dumps(manifest, indent=2))
+    return dict(doc, sections=sections)
 
 
-def _read_section(obj, section):
-    """Accept fixed-index XYZ and per-vertex UV changes only."""
+def _embed_manifest(doc):
+    bpy.data.texts.new(SOURCE).from_string(json.dumps(_manifest(doc), indent=2))
+
+
+def _check_object(obj, section):
     mesh = obj.data
     if (obj.modifiers or obj.constraints or obj.parent or obj.animation_data
             or mesh.shape_keys or mesh.animation_data or obj.instance_type != "NONE"):
         raise ValueError("apply modifiers and remove rigging, constraints or animation first")
     if len(obj.material_slots) != 1 or obj.material_slots[0].name != _slot(section):
         raise ValueError("material assignment changed")
+
+
+def _read_section(obj, section):
+    """Accept fixed-index XYZ and per-vertex UV changes only."""
+    _check_object(obj, section)
+    mesh = obj.data
     ids = mesh.attributes.get(VERTEX_ID)
     if (len(mesh.vertices) != section.pop("vertex_count") or ids is None
             or ids.domain != "POINT" or ids.data_type != "INT"
@@ -123,13 +131,77 @@ def _read_section(obj, section):
     section["positions"] = [list(world @ v.co) for v in mesh.vertices]
 
 
-def _read_document():
+def _read_rebuild_section(obj, section):
+    """Triangulate without editing the scene. Split UV seams across all layers."""
+    _check_object(obj, section)
+    mesh = obj.data
+    source_count = section.pop("vertex_count")
+    section.pop("topology_sha256")
+    ids = mesh.attributes.get(VERTEX_ID)
+    if ids is None or ids.domain != "POINT" or ids.data_type != "INT":
+        raise ValueError(f"need an INT point attribute named {VERTEX_ID} for vertex templates")
+    templates = [v.value for v in ids.data]
+    for i, index in enumerate(templates):
+        if not 0 <= index < source_count:
+            raise ValueError(f"{VERTEX_ID}[{i}] = {index} outside [0, {source_count})")
+    if any(p.material_index != 0 for p in mesh.polygons):
+        raise ValueError("face material changed")
+    if not mesh.polygons or any(e.is_loose for e in mesh.edges):
+        raise ValueError("each section needs faces and no loose edges")
+    if [layer.name for layer in mesh.uv_layers] != [
+            f"UV_{i}" for i in range(section.pop("uv_count"))]:
+        raise ValueError("UV layer count, name or order changed")
+
+    mesh.calc_loop_triangles()
+    world = obj.matrix_world
+    positions = [list(world @ v.co) for v in mesh.vertices]
+    # Keep the first UV combination in the source Blender vertex's slot. An
+    # unchanged section then retains its indices even if face order starts at
+    # a high vertex. Extra combinations become new vertices at the end.
+    layers = [layer.uv for layer in mesh.uv_layers]
+    uvs = [[None] * len(mesh.vertices) for _ in layers]
+    seen = [False] * len(mesh.vertices)
+    corners = {}
+    triangles = []
+    for tri in mesh.loop_triangles:
+        face = []
+        for li in tri.loops:
+            v = mesh.loops[li].vertex_index
+            values = tuple(tuple(layer[li].vector) for layer in layers)
+            key = (v, values)
+            if key not in corners:
+                if seen[v]:
+                    out = len(positions)
+                    positions.append(positions[v].copy())
+                    templates.append(templates[v])
+                    for layer in uvs:
+                        layer.append(None)
+                else:
+                    seen[v] = True
+                    out = v
+                for layer, value in zip(uvs, values):
+                    layer[out] = list(value)
+                corners[key] = out
+            face.append(corners[key])
+        triangles.append(face)
+    if not triangles or not all(seen):
+        raise ValueError("section contains no triangles or has unreferenced vertices")
+    section.update(positions=positions, triangles=triangles, uv_layers=uvs,
+                   template_indices=templates)
+
+
+def _read_document(reference=None):
     source = bpy.data.texts.get(SOURCE)
     if source is None:
         raise ValueError("missing embedded srkit mesh document")
     doc = json.loads(source.as_string())
     if doc["format"] != "srkit/mesh-v1" or not doc["sections"]:
         raise ValueError("invalid embedded srkit mesh document")
+    if reference is not None:
+        expected = _manifest(reference)
+        if doc != expected:
+            raise ValueError("source fingerprint or embedded mesh manifest does not match the current Unit")
+        doc = expected
     if bpy.context.mode == "EDIT_MESH":
         bpy.ops.object.mode_set(mode="OBJECT")
     bpy.context.view_layer.update()
@@ -144,7 +216,10 @@ def _read_document():
         if obj is None or obj.name not in bpy.context.view_layer.objects:
             raise ValueError(f"missing mesh section {section['section_index']}")
         try:
-            _read_section(obj, section)
+            if reference is None:
+                _read_section(obj, section)
+            else:
+                _read_rebuild_section(obj, section)
         except ValueError as exc:
             raise ValueError(f"{obj.name}: {exc}") from exc
     return doc
@@ -217,8 +292,12 @@ def _render(doc, folder, views, size):
 
 
 def _run(job, folder):
-    if job["action"] == "read":
+    if job["action"] in ("read", "rebuild"):
         bpy.ops.wm.open_mainfile(filepath=job["path"], load_ui=False, use_scripts=False)
+        if job["action"] == "rebuild":
+            if not isinstance(job["reference"], dict):
+                raise ValueError("expected a current mesh reference for topology rebuild")
+            return {"document": _read_document(job["reference"])}
         return {"document": _read_document()}
     doc = job["document"]
     if job["action"] == "export":

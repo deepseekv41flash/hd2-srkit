@@ -1,5 +1,7 @@
 # 从 Unit 到 Blender，再写回原网格
 
+本页说明固定拓扑的 `mesh import`。如需增删顶点和面、拆 UV 接缝或重算法线，请转到 [0.6 的网格重建流程](mesh-rebuild.md)。移动挂点用 [transform set-position](transforms.md)。
+
 srkit 0.3.0 每次编辑一个已有网格。解包、检查、JSON 交换、平移缩放和打包都可使用 Python 标准库。导入或导出 `.blend` 以及渲染 PNG 时会启动独立的 Blender 后台进程。可用 `--blender` 指定可执行文件，也可以设置 `SRKIT_BLENDER`，默认查找 PATH。已在 Windows 的 Blender 5.3.1 上验证。
 
 ## 第一次试跑

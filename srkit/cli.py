@@ -27,6 +27,7 @@ from .util.hashing import murmur32_hash, murmur64_hash
 from . import workspace as ws
 from .unit_tools import run_unit
 from .mesh_tools import register_mesh_commands
+from .transform_tools import register_transform_commands
 from .surface_tools import register_surface_commands
 from .resource_tools import register_resource_commands
 from .variant_tools import register_variant_commands
@@ -701,6 +702,7 @@ def build_parser() -> argparse.ArgumentParser:
     pack.set_defaults(func=cmd_pack)
 
     register_mesh_commands(sub)
+    register_transform_commands(sub)
     register_surface_commands(sub)
     register_variant_commands(sub)
     unit = sub.add_parser("unit", help="validate or edit an unpacked unit offline")

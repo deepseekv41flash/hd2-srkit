@@ -12,6 +12,7 @@ from .errors import CodecError, SrkitError
 from .geometry import validate_mesh
 from .lod_report import lod_report
 from .mesh_io import WorkspaceMesh
+from .mesh_rebuild import rebuild_meshes
 from .unit_tools import _encode, _load, _readback
 from .util.binary import StreamError
 
@@ -85,6 +86,32 @@ def _constraints(args):
 
 def _run(args):
     action = args.action
+    if action == "rebuild":
+        if args.save_document and (args.apply or args.also or args.save_document.suffix.lower() != ".json"):
+            raise CodecError("--save-document requires a single mesh preview and a new .json path")
+        documents = {}
+        blend = False
+        for number, file in [(args.mesh, args.input), *args.also]:
+            index, path = int(number), Path(file)
+            if index in documents:
+                raise CodecError(f"duplicate mesh index {index}")
+            if path.suffix.lower() == ".blend":
+                reference = WorkspaceMesh.open(args.resource, index).document
+                documents[index] = blender_bridge.read_rebuild(path, reference, blender=args.blender)
+                blend = True
+            elif path.suffix.lower() == ".json":
+                documents[index] = _json(path)
+            else:
+                raise CodecError("rebuild expects .json or .blend files")
+        result = rebuild_meshes(args.resource, documents, shading=args.shading,
+                                index_width=args.index_width, max_displacement=args.max_displacement,
+                                expect_plan=args.expect_plan, apply=args.apply)
+        if blend:
+            result["warnings"].append("Check srkit_vertex_index on new Blender vertices. "
+                                      "Blender may interpolate it or default to 0.")
+        if args.save_document:
+            result.update(_save(documents[args.mesh], args.save_document, None))
+        return result
     if action == "inspect":
         return inspect_meshes(args.resource)
     if action == "lod-report":
@@ -138,7 +165,7 @@ def run_mesh(args):
 
 
 def register_mesh_commands(sub):
-    mesh = sub.add_parser("mesh", help="inspect, preview and edit fixed-layout unit geometry")
+    mesh = sub.add_parser("mesh", help="inspect, edit and rebuild local Unit geometry")
     actions = mesh.add_subparsers(dest="action", required=True)
     inspect = actions.add_parser("inspect", help="list meshes, LODs, material slots and streams")
     lod = actions.add_parser("lod-report", help="trace slots, UVs and geometry across LODs")
@@ -149,6 +176,23 @@ def register_mesh_commands(sub):
     load = actions.add_parser("import", help="preview or apply positions and UVs to gpu.bin")
     transform = actions.add_parser("transform", help="scale about a pivot, then translate a mesh")
     face = actions.add_parser("set-triangle", help="change one index triple using exported vertex IDs")
+    rebuild = actions.add_parser("rebuild", help="replace topology and relocate GPU buffers")
+    rebuild.add_argument("resource", type=Path, help="unpacked Unit directory or resource.json")
+    rebuild.add_argument("input", type=Path, help="edited .json or srkit .blend")
+    rebuild.add_argument("--mesh", type=int, required=True, help="destination mesh index")
+    rebuild.add_argument("--also", nargs=2, action="append", default=[], metavar=("INDEX", "FILE"),
+                         help="rebuild an additional mesh from the same original Unit")
+    rebuild.add_argument("--shading", choices=["preserve", "normals", "tangent-space"],
+                         default="preserve")
+    rebuild.add_argument("--index-width", type=int, choices=[32], help="promote affected streams")
+    rebuild.add_argument("--blender", help="Blender executable")
+    rebuild.add_argument("--max-displacement", type=float, help="limit distance from template vertex")
+    rebuild.add_argument("--expect-plan", help="require the digest from a prior preview")
+    rebuild.add_argument("--save-document", type=Path, metavar="NEW.json",
+                         help="save a single validated input including Blender template indices")
+    rebuild.add_argument("--apply", action="store_true", help="back up and update Unit metadata and GPU")
+    rebuild.add_argument("--json", action="store_true", help="compact JSON")
+    rebuild.set_defaults(func=run_mesh)
     for command in (inspect, lod, export, validate, preview, load, transform, face):
         command.add_argument("--json", action="store_true", help="emit compact JSON")
         command.set_defaults(func=run_mesh)

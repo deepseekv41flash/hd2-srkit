@@ -51,7 +51,7 @@ $tree.physics.counts
 $tree.physics.references | Where-Object { $_.status -in 'missing','ambiguous' }
 ```
 
-此功能只读，按 PR 与 AR 的两层偏移表找到一级记录 B 和子记录 R，对照 `B+0x08`、`R+0x0C` 的非零哈希与 Unit 节点名哈希。即使指定节点筛选，也会对照整棵树。`references` 给出候选字段的 TOC 偏移及 `unique / ambiguous / missing / zero` 状态，`node_indices_by_hash` 保存所有匹配序号。来源不同时要另行核实包和版本。匹配不能证明游戏里的绑定或碰撞行为。命令不会写入 Physics，也不解析 Havok 几何。
+此功能只读，按 PR 与 AR 的两层偏移表找到一级记录 B 和子记录 R，对照 `B+0x08`、`R+0x0C` 的非零哈希与 Unit 节点名哈希。即使指定节点筛选，也会对照整棵树。`references` 给出候选字段的 TOC 偏移及 `unique / ambiguous / missing / zero` 状态，`node_indices_by_hash` 保存所有匹配序号。来源不同时要另行核实包和版本。匹配不能证明游戏里的绑定或碰撞行为。该命令只报告节点关系。使用 [physics inspect](physics.md) 查看独立 Physics 结构和可识别的 Havok 几何。
 
 ## 矩阵关系与局限
 

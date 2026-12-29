@@ -14,14 +14,14 @@ from .errors import CodecError
 __all__ = ["export_blend", "read_blend", "read_rebuild", "preview"]
 
 
-def _run(job, folder, blender):
+def _run(job, folder, blender, *, worker_name="blender_worker.py"):
     command = str(blender or os.environ.get("SRKIT_BLENDER") or "blender")
     exe = shutil.which(command)
     if not exe:
         raise CodecError(f"Blender executable not found: {command}. Set --blender or SRKIT_BLENDER.")
-    worker = Path(__file__).with_name("blender_worker.py")
+    worker = Path(__file__).with_name(worker_name)
     if not worker.is_file():
-        raise CodecError("Missing srkit/blender_worker.py in this distribution")
+        raise CodecError(f"Missing srkit/{worker_name} in this distribution")
     request = folder / "request.json"
     request.write_text(json.dumps(job, allow_nan=False), encoding="utf-8")
     args = [exe, "--background", "--factory-startup", "--disable-autoexec",

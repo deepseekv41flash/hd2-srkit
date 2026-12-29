@@ -1,6 +1,6 @@
 """Resource codecs.  Importing this package registers every codec."""
 
-from . import raw, bones, texture, material, unit, lua  # noqa: F401  (registration)
+from . import raw, bones, texture, material, unit, lua, physics  # noqa: F401  (registration)
 from .base import (
     DecodedResource,
     Payload,

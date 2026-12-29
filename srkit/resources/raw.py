@@ -2,7 +2,7 @@
 
 Every resource type without a dedicated codec is handled here, which is what
 makes ``srkit unpack``/``pack`` lossless for the whole archive even for resource
-kinds nobody has reverse engineered yet (physics, wwise, bik, ...).
+kinds nobody has reverse engineered yet (wwise, bik, ...).
 """
 
 from __future__ import annotations

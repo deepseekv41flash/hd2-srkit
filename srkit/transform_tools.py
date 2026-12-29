@@ -247,7 +247,7 @@ def register_transform_commands(sub):
     select.add_argument("--name", help="exact case-sensitive node name, hashed locally")
     select.add_argument("--hash", type=lambda v: int(v, 0), dest="name_hash")
     show.add_argument("--hashlists", help="optional bone name dictionary directory")
-    show.add_argument("--physics", help="compare all node hashes with a same-ID unpacked raw Physics")
+    show.add_argument("--physics", help="compare all node hashes with a same-ID unpacked Physics")
     # argparse otherwise treats negative exponents such as -1.2e-7 as options.
     edit._negative_number_matcher = re.compile(r"^-(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?$")
     edit.add_argument("--index", type=int, required=True)

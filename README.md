@@ -1,9 +1,15 @@
 # srkit — Stingray 引擎资源解包/打包工具（Helldivers 2）
 
-> **0.6.0** 支持重建现有 Unit 网格的 GPU 缓冲、在 Blender 中增删顶点和面、编辑挂点位置，以及只读核对 Physics 节点。
+> **0.7.0** 增加独立 Physics 编解码、Havok 结构检查、有限模板编辑和联合打包。
 > 核心仅用 Python 标准库。处理 `.blend` 和渲染预览才调用外部 Blender。工作区编辑默认预览，加 `--apply` 才会备份并写入。
 
 从[三材质装备箱示例](docs/meshes.md)开始试跑 `mesh inspect / export / validate / preview / import`，无需游戏文件。也可以直接查看[材质与 DDS 处理](docs/surfaces.md)。
+
+## 0.7.0 独立 Physics 资源
+
+* 用 [Physics 工作流](docs/physics.md)了解 `physics inspect`、`set-mass` 和 `pack`。联合打包按 Unit 头检查可选 Bones、State Machine，写入新目录并复读。旧 raw 工作区可检视，编辑请重新解包。
+* [Havok 读取范围](docs/havok.md)和[同型模板移植](docs/physics-shape.md)列出支持的结构与拒绝条件。只复用同一 Physics 内已烘焙的兼容模板。任意形状生成、创建新 FileID 和游戏内效果尚未验证。
+* [Blender 检视](docs/physics-blender.md)分别显示节点匹配与局部形状。用 `python tests/make_physics_demo.py demo` 生成无需游戏文件的示例。
 
 ## 0.6.0 新拓扑和挂点
 
@@ -153,6 +159,7 @@ python -m srkit unit patch-raw $unit --section transform_info --offset 52 --sha2
 | `mesh_io.py`、`geometry.py` | 固定布局网格交换、几何检查、顶点位移约束、定长索引编辑 |
 | `mesh_rebuild.py`、`rebuild_buffers.py`、`rebuild_vertices.py` | 模板顶点、重建索引、多流搬迁与复读 |
 | `transform_tools.py`、`transform_physics.py` | 挂点局部平移、子树矩阵更新与物理节点核对 |
+| `resources/physics.py`、`resources/havok.py`、`physics_*.py` | Physics 结构、局部形状、有限写入、检视和同 ID 打包 |
 | `blender_bridge.py` | Blender 后台导入导出、材质分段示意、七视图检查 |
 | `surface_tools.py` | 材质贴图引用与同布局 DX10 DDS 像素替换 |
 | `resources/*` | `unit`(mesh/顶点/骨骼)、`texture`、`material`、`bones`、`lua` 编解码，其余类型 raw 回退 |

@@ -14,12 +14,14 @@ from .resources import decode_entry, encode_entry
 from .resources.unit_validation import _uint
 from .surface_tools import _texture_layout
 from .util.binary import StreamError
-from .util.ids import NameTable, TYPE_MATERIAL, TYPE_TEXTURE, TYPE_UNIT
+from .util.ids import (NameTable, TYPE_MATERIAL, TYPE_TEXTURE, TYPE_UNIT,
+                       TYPE_PHYSICS, TYPE_BONES, TYPE_STATE_MACHINE)
 from .workspace import MANIFEST_NAME, PACKAGE_FILE, RESOURCE_FILE, _read_json, safe_name
 
 __all__ = ["read_source", "sibling", "reserved_ids"]
 
-_TYPES = {"unit": TYPE_UNIT, "material": TYPE_MATERIAL, "texture": TYPE_TEXTURE}
+_TYPES = {"unit": TYPE_UNIT, "material": TYPE_MATERIAL, "texture": TYPE_TEXTURE,
+          "physics": TYPE_PHYSICS, "bones": TYPE_BONES, "state_machine": TYPE_STATE_MACHINE}
 _ERRORS = (OSError, KeyError, ValueError, TypeError, IndexError, AttributeError,
            OverflowError, struct.error, StreamError)
 
@@ -234,8 +236,9 @@ def read_source(path, kind: str, names: NameTable, *, shader_names=None) -> TocE
         directory = _directory(path)
         ir = _read_json(directory / RESOURCE_FILE)
         tid, fid = _identity(ir)
-        if tid != _TYPES[kind] or not fid or ir["format"] != f"srkit/{kind}":
-            raise CodecError(f"{directory}: expected an unpacked srkit/{kind} with nonzero ID")
+        fmt = "srkit/raw" if kind == "state_machine" else f"srkit/{kind}"
+        if tid != _TYPES[kind] or not fid or ir["format"] != fmt:
+            raise CodecError(f"{directory}: expected an unpacked {fmt} ({kind}) with nonzero ID")
         source = ir["source"]
         if _identity(source) != (tid, fid) or not isinstance(source["package"], str) or not source["package"]:
             raise CodecError(f"{directory}: inconsistent resource source identity")
@@ -261,6 +264,12 @@ def read_source(path, kind: str, names: NameTable, *, shader_names=None) -> TocE
         elif kind == "texture":
             _texture_layout(ir, payloads)
         blobs = encode_entry(ir, payloads, entry, names)
+        if kind == "state_machine":
+            for label, data in zip(("toc", "gpu", "stream"), blobs):
+                original = ir["blobs"][label]
+                if (len(data) != original["size"] or not original["sha256"]
+                        or not hashlib.sha256(data).hexdigest().startswith(original["sha256"])):
+                    raise CodecError(f"{directory}: opaque State Machine {label} changed")
         if record and "blobs" in record:
             for label, data in zip(("toc", "gpu", "stream"), blobs):
                 if len(data) != _uint(record["blobs"][label]["size"], label, 64):
@@ -268,9 +277,10 @@ def read_source(path, kind: str, names: NameTable, *, shader_names=None) -> TocE
         entry.set_data(*blobs)
         decoded = decode_entry(entry, names)
         masters = {p.name: p.data for p in decoded.payloads if not p.view}
-        # A material's editable value overlay can change values.bin on encode.
+        # A verified overlay may change its designated master on encode.
+        overlay = {"material": "values.bin", "physics": "toc.bin"}.get(kind)
         if masters.keys() != payloads.keys() or any(
-                name != "values.bin" and value != payloads[name] for name, value in masters.items()):
+                name != overlay and value != payloads[name] for name, value in masters.items()):
             raise CodecError(f"{directory}: inconsistent master payload list")
         blank = TocEntry(type_id=tid, file_id=fid)
         if encode_entry(decoded.ir, masters, blank, names) != blobs:

@@ -132,7 +132,8 @@ def unpack(
         package_record = _package_to_json(package)
         package_record["companions"] = repo.companions(package_name)
         written_entries = []
-        for entry in package.entries:
+        seen_directories = set()
+        for row, entry in enumerate(package.entries):
             if types and entry.type_id not in types:
                 totals["skipped"] += 1
                 continue
@@ -141,6 +142,9 @@ def unpack(
                 continue
 
             resource_dir_name = f"{type_name(entry.type_id)}_{entry.file_id:016X}"
+            if resource_dir_name in seen_directories:
+                resource_dir_name += f"__row{row}"
+            seen_directories.add(resource_dir_name)
             resource_dir = os.path.join(resources_dir, resource_dir_name)
             os.makedirs(resource_dir, exist_ok=True)
 

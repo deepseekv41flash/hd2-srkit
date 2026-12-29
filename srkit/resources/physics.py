@@ -176,6 +176,21 @@ def _metadata(blobs):
 def apply_edit(toc, layout, edit):
     if not layout["known_body_layout"] or not isinstance(edit, dict):
         raise CodecError("physics: unsupported body layout or invalid edit")
+    if edit.get("op") == "resize" and set(edit) == {"op", "sha256_hex", "body", "child", "radius", "length"}:
+        from ..physics_resize import resize
+        if sha256(toc).hexdigest() != edit["sha256_hex"]:
+            raise CodecError("physics: stale TOC SHA-256")
+        return resize(toc, layout, **{k: edit[k] for k in ("body", "child", "radius", "length")})
+    if edit.get("op") == "vehicle" and set(edit) == {"op", "sha256_hex", "field", "slot", "offset", "expect", "value"}:
+        from ..physics_vehicle import set_vehicle
+        if sha256(toc).hexdigest() != edit["sha256_hex"]:
+            raise CodecError("physics: stale TOC SHA-256")
+        return set_vehicle(toc, layout, **{k: edit[k] for k in ("field", "slot", "offset", "expect", "value")})
+    if edit.get("op") == "forge" and set(edit) == {"op", "recipe", "sha256_hex"}:
+        from ..physics_forge import forge
+        if sha256(toc).hexdigest() != edit["sha256_hex"]:
+            raise CodecError("physics: stale TOC SHA-256")
+        return forge(toc, layout, edit["recipe"])
     if edit.get("op") == "mass" and set(edit) == {"op", "body", "offset", "expect", "mass", "sha256_hex"}:
         params = {k: v for k, v in edit.items() if k != "op"}
         new = mass_edit(toc, layout, **params)

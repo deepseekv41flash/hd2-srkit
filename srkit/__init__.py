@@ -7,7 +7,7 @@ for the on-disk formats.
 
 from __future__ import annotations
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 
 from .errors import SrkitError, FormatError, CodecError, ValidationError, UnsupportedError
 from .container.repo import Repository

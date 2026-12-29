@@ -45,7 +45,52 @@ def sample():
     return layout, tree, mesh
 
 
+def overlay_sample():
+    layout, tree, mesh = sample()
+    shapes = [r["shape"] for r in layout["bodies"][0]["children"][:3]]
+    tetra = dict(kind="convex", vertices=[[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                 triangles=[[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]])
+    shapes.extend((tetra, dict(tetra, triangles=[])))
+    # A sheared matrix already contains all ancestor transformations.
+    m = [0, 1, 0, 0, -2, 0, 0, 0, 0.5, 0, 1, 0, 9, 2, 3, 1]
+    instances = [dict(kind=s["kind"], shape=s, matrix=m.copy(), node_index=1,
+                      b_index=0, r_index=None, path=f"body0/child{i}") for i, s in enumerate(shapes)]
+    colliders = dict(file_id="321", instances=instances, warnings=["test warning"],
+                     skipped=[dict(b_index=0, path="body0/child5", reason="unsupported")])
+    return layout, tree, mesh, colliders
+
+
 class PhysicsViewTests(unittest.TestCase):
+    def test_model_overlay_preserves_source_and_skips(self):
+        args = overlay_sample()
+        before = deepcopy(args)
+        info = _prepare(*args)["summary"]
+        self.assertEqual(info["collider_count"], 5)
+        self.assertEqual(info["collider_kinds"], dict(box=1, sphere=1, capsule=1, convex=2))
+        self.assertEqual(info["point_cloud_count"], 1)
+        self.assertEqual(info["colliders"]["skipped"][0]["reason"], "unsupported")
+        self.assertIn("test warning", info["warnings"])
+        self.assertNotIn("shapes", info)
+        self.assertEqual(args, before)
+        self.assertEqual(_prepare(*args[:3], {"instances": []})["summary"]["collider_count"], 0)
+
+    def test_model_overlay_rejects_invalid_geometry(self):
+        layout, tree, mesh, report = overlay_sample()
+        with self.assertRaisesRegex(CodecError, "FileIDs"):
+            _prepare(layout, tree, mesh, dict(report, file_id="123"))
+        for index, change, reason in ((0, {"radius": float("nan")}, "sphere"),
+                                      (1, {"b": [0, 1]}, "capsule"),
+                                      (2, {"vertices": []}, "vertices"),
+                                      (3, {"triangles": [[0, 1, 4]]}, "triangle"),
+                                      (3, {"triangles": [[0, 1, 1]]}, "triangle")):
+            bad = deepcopy(report)
+            bad["instances"][index]["shape"].update(change)
+            with self.subTest(change=change), self.assertRaisesRegex(CodecError, reason):
+                _prepare(layout, tree, mesh, bad)
+        report["instances"][0]["matrix"][3] = 1
+        with self.assertRaisesRegex(CodecError, "affine"):
+            _prepare(layout, tree, mesh, report)
+
     def test_unique_matches_and_independent_shapes(self):
         layout, tree, mesh = sample()
         before = deepcopy((layout, tree, mesh))
@@ -107,6 +152,40 @@ class PhysicsViewTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("SRKIT_TEST_BLENDER") == "1", "set SRKIT_TEST_BLENDER=1")
 class PhysicsViewIntegration(unittest.TestCase):
+    def test_collider_model_geometry(self):
+        layout, tree, mesh, report = overlay_sample()
+        with tempfile.TemporaryDirectory(prefix="srkit colliders ") as tmp:
+            scene = Path(tmp) / "scene.blend"
+            result = export_physics(layout, tree, scene, geometry=mesh, colliders=report)
+            self.assertEqual(result["collider_count"], 5)
+            checks = Path(tmp) / "check.py"
+            checks.write_text("""
+import bpy, json
+from mathutils import Vector
+info = json.loads(bpy.data.texts["srkit_physics.json"].as_string())
+assert info["collider_count"] == 5 and len(info["colliders"]["skipped"]) == 1
+objects = {o["collider_index"]: o for o in bpy.data.objects if "collider_index" in o}
+assert len(objects) == 5
+assert all(o.parent is None and o.display_type == "WIRE" for o in objects.values())
+assert (objects[0].location - Vector((5.5, 3, 4))).length < 1e-5
+assert (objects[1].location - Vector((7, 2, 3))).length < 1e-5
+box = objects[2]
+assert (box.matrix_world @ box.data.vertices[0].co - Vector((6.5, 3, 6))).length < 1e-5
+hull = objects[3]
+assert (hull.matrix_world @ hull.data.vertices[3].co - Vector((9.5, 2, 4))).length < 1e-5
+assert len(hull.data.polygons) == 4 and len(objects[4].data.polygons) == 0
+assert "r_index" not in hull and hull["path"] == "body0/child3"
+""", encoding="utf-8")
+            blender = shutil.which(os.environ.get("SRKIT_BLENDER") or "blender")
+            proc = subprocess.run([blender, "--background", "--factory-startup", "--disable-autoexec",
+                                   str(scene), "--python-exit-code", "1", "--python", str(checks)],
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
+            self.assertEqual(proc.returncode, 0, proc.stdout.decode("utf-8", "replace"))
+            image = Path(tmp) / "overlay.png"
+            result = export_physics(layout, tree, image, geometry=mesh, colliders=report)
+            self.assertTrue(result["ok"])
+            self.assertEqual(struct.unpack_from(">II", image.read_bytes(), 16), (1600, 960))
+
     def test_scene_and_png(self):
         layout, tree, mesh = sample()
         layout["bodies"][0]["children"][3]["shape"] = dict(

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import Counter
+import math
 import tempfile
 from pathlib import Path
 
@@ -13,7 +15,54 @@ from .transform_physics import match_nodes
 __all__ = ["export_physics"]
 
 
-def _prepare(layout, tree, geometry):
+def _vector(values, length=3):
+    return (isinstance(values, (list, tuple)) and len(values) == length
+            and all(type(v) in (float, int) and math.isfinite(v) for v in values))
+
+
+def _overlay(summary, colliders):
+    """Check model-space geometry before it reaches Blender's mesh constructor."""
+    if colliders.get("file_id", summary["file_id"]) != summary["file_id"]:
+        raise CodecError("Collider and Unit FileIDs differ")
+    counts, points = Counter(), 0
+    for i, instance in enumerate(colliders["instances"]):
+        kind, shape = instance["kind"], instance["shape"]
+        m = instance["matrix"]
+        if (not _vector(m, 16) or any(abs(a-b) > 1e-5
+                                      for a, b in zip(m[3::4], (0, 0, 0, 1)))):
+            raise CodecError(f"Collider {i} requires a finite affine matrix")
+        if kind != shape["kind"] or kind not in ("box", "sphere", "capsule", "convex"):
+            raise CodecError(f"Unsupported collider kind at index {i}")
+        if kind in ("box", "convex"):
+            vertices = shape["vertices"]
+            if (not vertices or (kind == "box" and (len(vertices) != 8 or not _vector(shape["center"])))
+                    or any(not _vector(v) for v in vertices)):
+                raise CodecError(f"Invalid collider vertices at index {i}")
+            if kind == "convex":
+                triangles = shape["triangles"]
+                if any(len(t) != 3 or any(type(v) is not int or not 0 <= v < len(vertices)
+                                          for v in t) or len(set(t)) != 3 for t in triangles):
+                    raise CodecError(f"Invalid convex triangle at index {i}")
+                points += int(not triangles)
+        else:
+            keys = ("center",) if kind == "sphere" else ("a", "b")
+            if (not all(_vector(shape[k]) for k in keys) or not _vector([shape["radius"]], 1)
+                    or shape["radius"] <= 0):
+                raise CodecError(f"Invalid {kind} geometry at index {i}")
+        counts[kind] += 1
+    warnings = summary["warnings"]
+    for warning in colliders.get("warnings", []):
+        if warning not in warnings:
+            warnings.append(warning)
+    if counts["box"] or counts["convex"]:
+        warnings.append("Box and convex hulls show stored cores, without convex radius expansion.")
+    if points:
+        warnings.append(f"{points} convex hulls lack a face table and are shown as vertices only.")
+    summary.update(colliders=colliders, collider_count=len(colliders["instances"]),
+                   collider_kinds=dict(counts), point_cloud_count=points)
+
+
+def _prepare(layout, tree, geometry, colliders=None):
     if layout["file_id"] != tree["file_id"]:
         raise CodecError("Physics and Unit FileIDs differ")
     nodes = tree["nodes"]
@@ -24,9 +73,10 @@ def _prepare(layout, tree, geometry):
     matches = match_nodes(layout, nodes)
     refs = matches["references"]
     warnings = [*layout.get("warnings", []), *tree.get("warnings", [])]
-    warnings.append("Markers indicate Unit node hash matches. In-game binding is unverified.")
-    if matches["counts"]["unique"] < len(refs):
-        warnings.append("Only unique nonzero node matches have spatial markers.")
+    if colliders is None:
+        warnings.append("Markers indicate Unit node hash matches. In-game binding is unverified.")
+        if matches["counts"]["unique"] < len(refs):
+            warnings.append("Only unique nonzero node matches have spatial markers.")
     mesh_index = mesh_node = None
     sections = []
     if geometry is not None:
@@ -54,7 +104,13 @@ def _prepare(layout, tree, geometry):
         while index is not None and index not in needed:
             needed.add(index)
             index = nodes[index]["parent_index"]
-    # A TAG0 inside a compound or an unlinked record has no proven placement.
+    summary = dict(file_id=layout["file_id"], mesh_index=mesh_index, mesh_node=mesh_node,
+                   counts=matches["counts"], references=refs, warnings=warnings)
+    job = dict(summary=summary, nodes=[nodes[i] for i in sorted(needed)], sections=sections)
+    if colliders is not None:
+        _overlay(summary, colliders)
+        return job
+    # Default view retains the original independent SH thumbnails.
     shapes = []
     for body in layout["bodies"]:
         for child in body["children"]:
@@ -68,20 +124,19 @@ def _prepare(layout, tree, geometry):
         warnings.append("Boxes show the eight stored vertices, without convex radius expansion.")
     if len(shapes) < sum(len(b["children"]) for b in layout["bodies"]):
         warnings.append("Some child records have no supported direct SH primitive.")
-    summary = dict(file_id=layout["file_id"], mesh_index=mesh_index, mesh_node=mesh_node,
-                   counts=matches["counts"], references=refs, warnings=warnings,
-                   shapes=shapes, shape_count=len(shapes))
-    return dict(summary=summary, nodes=[nodes[i] for i in sorted(needed)], sections=sections)
+    summary.update(shapes=shapes, shape_count=len(shapes))
+    return job
 
 
-def export_physics(physics_ir, transform_report, output, *, blender=None, geometry=None):
+def export_physics(physics_ir, transform_report, output, *, blender=None, geometry=None,
+                   colliders=None):
     """Write a new .blend or .png. Input records come from the codec and list_transforms."""
     output = Path(output)
     suffix = output.suffix.lower()
     if suffix not in (".blend", ".png"):
         raise CodecError("Physics preview requires a .blend or .png output")
     _check_output(output)
-    job = _prepare(physics_ir, transform_report, geometry)
+    job = _prepare(physics_ir, transform_report, geometry, colliders)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent, prefix="srkit-") as tmp:
         folder = Path(tmp).resolve()

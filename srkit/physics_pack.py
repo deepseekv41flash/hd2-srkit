@@ -43,7 +43,8 @@ def _publish(entries, name, target):
         return sorted(p.name for p in folder.iterdir())
 
 
-def pack_physics(physics, unit, output, name, *, bones=None, state_machine=None, expect_plan=None, apply=False):
+def pack_physics(physics, unit, output, name, *, bones=None, state_machine=None, expect_plan=None, apply=False,
+                 clone_key=None, inventories=None):
     """Preview by default. The digest binds all effective bytes, metadata and destination."""
     validate_package_name(name)
     target = _destination(output)
@@ -83,11 +84,26 @@ def pack_physics(physics, unit, output, name, *, bones=None, state_machine=None,
             if ref["matching_nodes"] != len(nodes):
                 warnings.append("Bones does not name every Unit transform. Review any missing names.")
         else:
-            warnings.append("State Machine is carried as opaque bytes. Its internal bindings are unverified.")
+            from .physics_references import animation_references
+            try:
+                state = animation_references(entry.toc_data)
+            except CodecError as exc:
+                warnings.append(f"State Machine carried as opaque bytes: {exc}")
+            else:
+                ref.update(animation_count=state["animation_count"], animation_ids=state["animation_ids"])
+                warnings.append("Animation IDs are external references. Runtime state selection is unverified.")
         entries.append(entry)
     if len({e.source_package for e in entries}) > 1:
         warnings.append("Selected resources come from different packages. Check their build and variants.")
-    plan = dict(mode="same-id-override", package=name, output=str(target), nodes=links["counts"],
+    clone = None
+    if clone_key is not None:
+        from .physics_clone import clone_entries
+        paths = [path for path in (unit, physics, bones, state_machine) if path is not None]
+        clone = clone_entries(entries, paths, references, clone_key, inventories, warnings)
+    elif inventories:
+        raise CodecError("physics: --inventory requires --clone-key")
+    plan = dict(mode="new-id" if clone else "same-id-override", clone=clone,
+                package=name, output=str(target), nodes=links["counts"],
                 references=references, resources=[_describe(e) for e in entries], warnings=warnings)
     digest = _digest(plan, expect_plan, "physics plan")
     if apply and not expect_plan:

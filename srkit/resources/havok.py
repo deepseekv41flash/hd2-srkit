@@ -268,11 +268,14 @@ def _patches(parts, types, items, spans):
     return patches
 
 
-def _root_geometry(data, types, items, patches, report):
-    root = types[items[1].type_id]
+def _geometry(data, types, items, patches, report, item_index=1, *, triangles=False):
+    """Decode geometry at an ITEM's DATA offset, retaining global patch positions."""
+    base = items[item_index].offset
+    root = types[items[item_index].type_id]
+    triangle = triangles and root.name == "hknpTriangleShape"
     if root.name in _INDEX_ONLY:
         return
-    if root.name not in _ROOT_TYPES:
+    if root.name not in _ROOT_TYPES and not triangle:
         raise _Unsupported(f"unknown root object {root.name}")
 
     def require(condition):
@@ -286,7 +289,7 @@ def _root_geometry(data, types, items, patches, report):
         require(next((types[t].size for t in _lineage(types, tid) if types[t].size), None) == size)
         return tid
 
-    kind, code, expected_count = _ROOT_TYPES[root.name]
+    kind, code, expected_count = ("triangle", 4, 3) if triangle else _ROOT_TYPES[root.name]
     convex = root if kind == "convex" else types[root.parent]
     shape = types[convex.parent]
     require(root.size == (176 if kind == "box" else 112))
@@ -301,11 +304,11 @@ def _root_geometry(data, types, items, patches, report):
     for i, axis in enumerate("xyz"):
         member(point, axis, i * 4, "float", 4)
 
-    _check(data[26] == code, "shape discriminator mismatch")
-    radius = struct.unpack_from("<f", data, 32)[0]
-    _check(math.isfinite(radius) and radius >= 0 and (kind == "convex" or radius > 0),
+    _check(data[base+26] == code, "shape discriminator mismatch")
+    radius = struct.unpack_from("<f", data, base+32)[0]
+    _check(math.isfinite(radius) and radius >= 0 and (kind in ("convex", "triangle") or radius > 0),
            "invalid convex radius")
-    patch_type, item_id = patches.get(60, (None, None))
+    patch_type, item_id = patches.get(base+60, (None, None))
     _check(patch_type == array_id, "missing or mismatched hull.vertices patch")
     item = items[item_id]
     _check(item.type_id == types[array_id].target, "invalid vertex ITEM type")
@@ -329,7 +332,7 @@ def _root_geometry(data, types, items, patches, report):
         }
     elif kind == "box":
         member(root, "obb", 112, "hkTransformf", 64)
-        obb = list(struct.iter_unpack("<4f", data[112:176]))
+        obb = list(struct.iter_unpack("<4f", data[base+112:base+176]))
         axes = [list(column[:3]) for column in obb[:3]]
         half = [column[3] for column in obb[:3]]
         center = list(obb[3][:3])
@@ -351,6 +354,18 @@ def _root_geometry(data, types, items, patches, report):
             "kind": kind, "center": center, "axes": axes, "half_extents": half,
             "convex_radius": radius, "vertices": vertices,
         }
+    return vertices
+
+
+def _tag_tables(blob, start, end, report):
+    _check(0 <= start <= end <= len(blob) and end - start >= 8, "invalid TAG0 bounds")
+    word, magic = struct.unpack_from(">I4s", blob, start)
+    _check(magic == b"TAG0" and word == end - start, f"invalid TAG0 header at {start}")
+    parts = _sections(memoryview(blob), start, end, report)
+    types = _types(parts)
+    items, spans = _items(parts, types)
+    patches = _patches(parts, types, items, spans)
+    return parts["DATA"], types, items, patches
 
 
 def inspect_tagfile(blob: bytes, start: int, end: int) -> dict:
@@ -360,25 +375,19 @@ def inspect_tagfile(blob: bytes, start: int, end: int) -> dict:
     the enclosing resource. This function never scans for magic or reads adjacent
     bytes. Geometry, when present, belongs to the root object in shape space.
     """
-    _check(0 <= start <= end <= len(blob) and end - start >= 8, "invalid TAG0 bounds")
-    word, magic = struct.unpack_from(">I4s", blob, start)
-    _check(magic == b"TAG0" and word == end - start, f"invalid TAG0 header at {start}")
     report = {
         "offset": start, "size": end - start, "sdk_version": None, "sections": [],
         "status": "unsupported", "root_type": None, "type_count": 0, "item_count": 0,
         "object_counts": {}, "patch_count": 0, "hull": None, "primitive": None,
     }
     try:
-        parts = _sections(memoryview(blob), start, end, report)
-        types = _types(parts)
-        items, spans = _items(parts, types)
-        patches = _patches(parts, types, items, spans)
+        data, types, items, patches = _tag_tables(blob, start, end, report)
         report.update(
             type_count=len(types) - 1, item_count=len(items) - 1,
             patch_count=len(patches), root_type=types[items[1].type_id].name,
             object_counts=dict(Counter(types[i.type_id].name for i in items if i.flags == 16)),
         )
-        _root_geometry(parts["DATA"], types, items, patches, report)
+        _geometry(data, types, items, patches, report)
         report["status"] = "parsed"
     except _Unsupported as exc:
         report["reason"] = str(exc)

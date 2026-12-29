@@ -272,7 +272,10 @@ def read_source(path, kind: str, names: NameTable, *, shader_names=None) -> TocE
                     raise CodecError(f"{directory}: opaque State Machine {label} changed")
         if record and "blobs" in record:
             for label, data in zip(("toc", "gpu", "stream"), blobs):
-                if len(data) != _uint(record["blobs"][label]["size"], label, 64):
+                # Forge may change the effective TOC size. The archive record
+                # still describes the immutable, fingerprinted original.
+                before = payloads["toc.bin"] if kind == "physics" and label == "toc" else data
+                if len(before) != _uint(record["blobs"][label]["size"], label, 64):
                     raise CodecError(f"{directory}: {label} size differs from package.json")
         entry.set_data(*blobs)
         decoded = decode_entry(entry, names)

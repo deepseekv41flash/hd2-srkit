@@ -1,9 +1,15 @@
 # srkit — Stingray 引擎资源解包/打包工具（Helldivers 2）
 
-> **0.7.0** 增加独立 Physics 编解码、Havok 结构检查、有限模板编辑和联合打包。
+> **0.8.0** 支持将复合碰撞体叠加到静态模型，检查 LOD、车辆字段和全局材质，并在已验证的模板上编辑几何。
 > 核心仅用 Python 标准库。处理 `.blend` 和渲染预览才调用外部 Blender。工作区编辑默认预览，加 `--apply` 才会备份并写入。
 
 从[三材质装备箱示例](docs/meshes.md)开始试跑 `mesh inspect / export / validate / preview / import`，无需游戏文件。也可以直接查看[材质与 DDS 处理](docs/surfaces.md)。
+
+## 0.8.0 物理几何与联合创作
+
+* [社区交接资料复核](docs/physics-handoff.md)整理原车、前置货斗版及 V45 的证据、差异和复验命令。仓库不含外部交接包、游戏文件或社区脚本。
+* [物理几何工作流](docs/physics-plus.md)介绍 `physics shapes`、`colliders`、`preview --colliders`、`vehicle`、`set-vehicle`、`resize` 和作为实验功能的 `pack --clone-key`。
+* [Havok 形状树](docs/havok-shapes.md)可展开复合体、LOD 和凸包面表。[前置框生成](docs/physics-forge.md)可在三种已验证 FRV 上用本地模板重建底盘前段并添加八个凸子体。仅限离线试验，未验证游戏内行为。
 
 ## 0.7.0 独立 Physics 资源
 

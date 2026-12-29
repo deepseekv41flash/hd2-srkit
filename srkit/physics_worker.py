@@ -14,6 +14,8 @@ COLORS = {
     "text": (0.86, 0.92, 1.0), "dim": (0.39, 0.53, 0.67), "line": (0.11, 0.19, 0.29),
     "B": (1.0, 0.50, 0.085), "R": (0.055, 0.88, 0.85), "alert": (1.0, 0.34, 0.25),
     "SH": (0.72, 0.53, 1.0),
+    "convex": (0.055, 0.86, 0.80), "box": (1.0, 0.48, 0.07),
+    "capsule": (0.68, 0.37, 1.0), "sphere": (1.0, 0.23, 0.31),
 }
 
 
@@ -49,13 +51,14 @@ def _key(ref):
     return label
 
 
-def _primitive(record, group, material):
-    """Tessellate in SH coordinates. The origin and dimensions never depend on Unit nodes."""
-    shape = record["primitive"]
+def _geometry(shape):
+    """Tessellate in SH coordinates and retain the local origin separately."""
     kind = shape["kind"]
-    name = f"{_key(record)}  /  SH local {kind}"
-    mesh = bpy.data.meshes.new(name)
-    if kind == "box":
+    if kind == "convex":
+        source = [Vector(p) for p in shape["vertices"]]
+        center = sum(source, Vector()) / len(source)
+        vertices, faces = [p - center for p in source], shape["triangles"]
+    elif kind == "box":
         center = Vector(shape["center"])
         vertices = [Vector(p) - center for p in shape["vertices"]]
         # The three bits of the vertex index are the signs along the box axes.
@@ -86,10 +89,18 @@ def _primitive(record, group, material):
         end = len(vertices)
         vertices.append(rotation @ Vector((0, 0, half+radius)))
         faces.extend((start+j, start+(j+1) % steps, end) for j in range(steps))
+    return center, vertices, faces
+
+
+def _primitive(record, group, material):
+    shape = record["primitive"]
+    center, vertices, faces = _geometry(shape)
+    name = f"{_key(record)}  /  SH local {shape['kind']}"
+    mesh = bpy.data.meshes.new(name)
     mesh.from_pydata(vertices, [], faces)
     mesh.update()
     mesh.materials.append(material)
-    if kind != "box":
+    if shape["kind"] != "box":
         mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
     obj = _object(group, name, mesh)
     obj.location = center
@@ -101,6 +112,7 @@ def _primitive(record, group, material):
 def _unit(job):
     """Use local TRS for Blender parenting, check against the stored row-vector worlds."""
     group = _collection("01  Unit hierarchy")
+    overlay = "colliders" in job["summary"]
     nodes = {}
     for n in job["nodes"]:
         i = n["index"]
@@ -115,6 +127,8 @@ def _unit(job):
         obj.scale = n["scale"]
         obj["node_index"] = i
         obj["node_hash"] = n["name_hash_hex"]
+        if overlay:
+            obj.hide_set(True)
     bpy.context.view_layer.update()
     for n in job["nodes"]:
         world = nodes[n["index"]].matrix_world.transposed()
@@ -124,7 +138,7 @@ def _unit(job):
     info = job["summary"]
     if job["sections"]:
         group = _collection("02  Unit mesh (static)")
-        mat = _material("Unit", (0.19, 0.29, 0.43))
+        mat = _material("Unit", (0.11, 0.16, 0.23) if overlay else (0.19, 0.29, 0.43))
         for section in job["sections"]:
             name = f"Mesh {info['mesh_index']} / section {section['section_index']}"
             mesh = bpy.data.meshes.new(name)
@@ -133,6 +147,9 @@ def _unit(job):
             mesh.materials.append(mat)
             obj = _object(group, name, mesh)
             obj.parent = nodes[info["mesh_node"]]
+            obj.color = mat.diffuse_color
+    if overlay:
+        return nodes
     group = _collection("03  Physics references (node markers)")
     for ref in info["references"]:
         if ref["node_index"] is None:
@@ -149,13 +166,97 @@ def _unit(job):
     return nodes
 
 
-def _camera(job):
+def _tint(kind):
+    """A thin luminous surface, with the underlying mesh still visible."""
+    rgb = COLORS[kind]
+    mat = _material(f"{kind} core", rgb)
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    transparent = nodes.new("ShaderNodeBsdfTransparent")
+    transparent.inputs[0].default_value = (0.92, 0.92, 0.92, 1)
+    glow = nodes.new("ShaderNodeEmission")
+    glow.inputs[0].default_value = (*rgb, 1)
+    glow.inputs[1].default_value = 0.042
+    add = nodes.new("ShaderNodeAddShader")
+    links.new(transparent.outputs[0], add.inputs[0])
+    links.new(glow.outputs[0], add.inputs[1])
+    links.new(add.outputs[0], nodes["Material Output"].inputs[0])
+    return mat
+
+
+def _contours(kind, mesh):
+    """Return polylines of vertex indices. Suppress triangulation and dense UV grids."""
+    if kind in ("sphere", "capsule"):
+        last = len(mesh.vertices) - 1
+        rings = range(1, last, 32)
+        for ring in {rings[7], rings[-8]}:
+            yield [*range(ring, ring+32), ring]
+        for j in range(0, 16, 8):
+            yield [0, *(i+j for i in rings), last, *(i+j+16 for i in reversed(rings)), 0]
+    else:
+        adjacent = {}
+        for face in mesh.polygons:
+            for edge in face.edge_keys:
+                adjacent.setdefault(edge, []).append(face.normal)
+        for edge, normals in adjacent.items():
+            if len(normals) != 2 or abs(normals[0].dot(normals[1])) < 0.99:
+                yield edge
+
+
+def _colliders(info):
+    """Bake the row-vector model matrix once. Preserve shear and negative scales."""
+    group = _collection("06  Model-space colliders")
+    mats = {kind: _tint(kind) for kind in info["collider_kinds"]}
+    records = []
+    for idx, item in enumerate(info["colliders"]["instances"]):
+        kind, m = item["kind"], item["matrix"]
+        matrix = Matrix([m[i:i+4] for i in range(0, 16, 4)]).transposed()
+        center, local, faces = _geometry(item["shape"])
+        origin = matrix @ center
+        linear = matrix.to_3x3()
+        vertices = [linear @ p for p in local]
+        name = f"C{idx:03d}  /  {item['path']}  /  {kind}"
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata(vertices, [], faces)
+        mesh.update()
+        mesh.materials.append(mats[kind])
+        obj = _object(group, name, mesh)
+        obj.location = origin
+        obj.color = (*COLORS[kind], 1)
+        obj.display_type, obj.show_in_front = "WIRE", True
+        obj.visible_shadow = obj.visible_diffuse = obj.visible_glossy = False
+        obj["collider_index"], obj["kind"] = idx, kind
+        for key in ("path", "b_index", "r_index", "node_index", "item", "material_hash", "filter_hash"):
+            if item.get(key) is not None:
+                obj[key] = item[key]
+        if item.get("material"):
+            obj["material_name"] = item["material"]["name"]
+        obj["model_matrix"] = m
+        world = [p + origin for p in vertices]
+        paths = [[world[i] for i in indices] for indices in _contours(kind, mesh)]
+        records.append((kind, world, paths))
+    return records
+
+
+def _strokes(name, paths, width):
+    curve = bpy.data.curves.new(name, "CURVE")
+    curve.dimensions, curve.bevel_depth, curve.bevel_resolution = "3D", width, 1
+    for path in paths:
+        spline = curve.splines.new("POLY")
+        spline.points.add(len(path)-1)
+        for point, vertex in zip(spline.points, path):
+            point.co = (*vertex, 1)
+    return curve
+
+
+def _camera(job, colliders=None):
     scene = bpy.context.scene
     scene.render.engine = "CYCLES"
     scene.cycles.device = "CPU"
     scene.cycles.samples = 16
     scene.cycles.max_bounces = 1
     scene.cycles.use_denoising = True
+    if colliders is not None:
+        scene.cycles.transparent_max_bounces = 48
     scene.render.resolution_x = WIDTH
     scene.render.resolution_y = HEIGHT
     scene.render.resolution_percentage = 100
@@ -176,8 +277,11 @@ def _camera(job):
     view = q.inverted()
     nodes = {n["index"]: n for n in job["nodes"]}
     info = job["summary"]
-    points = [view @ Vector(nodes[r["node_index"]]["matrix"][12:15])
-              for r in info["references"] if r["node_index"] is not None]
+    if colliders is None:
+        points = [view @ Vector(nodes[r["node_index"]]["matrix"][12:15])
+                  for r in info["references"] if r["node_index"] is not None]
+    else:
+        points = [view @ p for _, vertices, _ in colliders for p in vertices]
     if job["sections"]:
         m = nodes[info["mesh_node"]]["matrix"]
         matrix = view.to_matrix().to_4x4() @ Matrix([m[i:i+4] for i in range(0, 16, 4)]).transposed()
@@ -187,7 +291,7 @@ def _camera(job):
     lo = Vector(min(p[i] for p in points) for i in range(3))
     hi = Vector(max(p[i] for p in points) for i in range(3))
     dx, dy, dz = hi - lo
-    pixel = max(dx / 780, dy / 600, dz / 800) or 1 / WIDTH
+    pixel = max(dx / (895 if colliders is not None else 780), dy / 600, dz / 800) or 1 / WIDTH
     center = q @ ((hi + lo) / 2)
     scale = data.ortho_scale = WIDTH * pixel
     data.clip_start, data.clip_end = scale / 100, 10 * scale
@@ -208,6 +312,9 @@ def _camera(job):
             region.view_location, region.view_distance = center, scale * 0.8
             region.view_rotation, region.view_perspective = q, "ORTHO"
             area.spaces.active.clip_start = scale / 1000
+            if colliders is not None:
+                area.spaces.active.shading.color_type = "OBJECT"
+                area.spaces.active.overlay.show_relationship_lines = False
     group.hide_viewport = True
     return camera, pixel
 
@@ -264,6 +371,73 @@ class _Overlay:
             self.text(x - 44, 815, record["primitive"]["kind"], 22, "SH")
         group.hide_render = True
         bpy.context.view_layer.layer_collection.children[group.name].hide_viewport = True
+
+    def collision_view(self, info, colliders):
+        kinds = info["collider_kinds"]
+        scene = info["colliders"]
+        bodies = {r["b_index"] for r in scene["instances"] + scene.get("skipped", [])}
+        body = f"B{next(iter(bodies))}" if len(bodies) == 1 else f"{len(bodies)} bodies"
+        mesh = "No mesh" if info["mesh_index"] is None else f"Static mesh {info['mesh_index']}"
+        self.text(55, 65, "Physics   /   Collider overlay", 46)
+        self.text(56, 106, f"FileID  {int(info['file_id']):016X}     /     {mesh}     /     {body}"
+                  f"     /     LOD slot {scene.get('lod', 0)}", 25, "dim")
+        self.text(1090, 62, "Shape instances", 36)
+        shown, skipped = len(colliders), len(info["colliders"].get("skipped", []))
+        self.text(1090, 105, f"{shown} displayed     /     {skipped} skipped", 25,
+                  "alert" if skipped else "dim")
+        self.line([(55, 137), (1540, 137)])
+        self.line([(1045, 175), (1045, 810)])
+        self.line([(55, 845), (1540, 845)])
+        for i, (kind, label) in enumerate((("convex", "Convex hull"), ("box", "Box"),
+                                            ("capsule", "Capsule"), ("sphere", "Sphere"))):
+            y = 199 + 52*i
+            color = kind if kind in kinds else "line"
+            self.line([(1090, y-8), (1120, y-8)], color, 3)
+            self.text(1145, y, label, 26, kind if kind in kinds else "dim")
+            self.text(1470, y, str(kinds.get(kind, 0)), 26)
+        self.line([(1090, 395), (1540, 395)])
+        self.text(1090, 445, "Side projection", 28)
+        note = "Unit model space.  Animation and filters excluded."
+        if "box" in kinds or "convex" in kinds:
+            note = "Box and convex cores exclude radius expansion."
+        if info["point_cloud_count"]:
+            note = f"{info['point_cloud_count']} hulls shown as points.  Cores exclude radius expansion."
+        self.text(55, 907, "Static model   /   Offline reconstruction", 25, "dim")
+        self.text(610, 907, note, 25, "dim")
+        if colliders:
+            self.wireframe(colliders)
+        else:
+            self.text(1090, 635, "No resolved shape instances", 26, "alert")
+            if info["mesh_index"] is None:
+                self.text(220, 500, "No supported colliders or mesh", 35, "dim")
+        self.group.hide_viewport = True
+
+    def wireframe(self, colliders):
+        """Physical strokes share model coordinates. The inset projects these onto YZ."""
+        vertices = [p for _, verts, _ in colliders for p in verts]
+        y0, y1 = min(p.y for p in vertices), max(p.y for p in vertices)
+        z0, z1 = min(p.z for p in vertices), max(p.z for p in vertices)
+        scale = max((y1-y0)/420, (z1-z0)/240) or 1
+        yc, zc = (y0+y1)/2, (z0+z1)/2
+        self.text(1090, 484, f"Y / Z     +     {60*scale:.4g} model units per grid step", 22, "dim")
+        for dy in range(-2, 3):
+            self.line([(1090, 650+60*dy), (1540, 650+60*dy)], width=0.45)
+        for dx in range(-3, 4):
+            self.line([(1315+60*dx, 520), (1315+60*dx, 780)], width=0.45)
+        grouped = {}
+        for kind, verts, paths in colliders:
+            if not paths:
+                delta = Vector((0, 0, 1.5*self.pixel))
+                paths = [(p-delta, p+delta) for p in verts]
+            grouped.setdefault(kind, []).extend(paths)
+        radius = 1.45 if len(colliders) <= 10 else 1.05
+        for kind, paths in grouped.items():
+            lines = _strokes(f"{kind} edges", paths, radius*self.pixel)
+            lines.materials.append(self.colors[kind])
+            obj = _object(self.group, lines.name, lines)
+            obj.visible_shadow = obj.visible_diffuse = obj.visible_glossy = False
+            inset = [[((p.y-yc)/scale, (p.z-zc)/scale, 0) for p in path] for path in paths]
+            self.add(_strokes(f"{kind} profile", inset, 0.78), kind, 1315, 650, -120)
 
     def draw(self, info, nodes):
         refs, counts = info["references"], info["counts"]
@@ -327,8 +501,13 @@ def _run(job, folder):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     info = job["summary"]
     nodes = _unit(job)
-    camera, pixel = _camera(job)
-    _Overlay(camera, pixel).draw(info, nodes)
+    colliders = _colliders(info) if "colliders" in info else None
+    camera, pixel = _camera(job, colliders)
+    overlay = _Overlay(camera, pixel)
+    if colliders is None:
+        overlay.draw(info, nodes)
+    else:
+        overlay.collision_view(info, colliders)
     if job["action"] == "preview":
         bpy.ops.render.render()
         bpy.data.images["Render Result"].save_render(str(folder / "physics.png"), scene=bpy.context.scene)

@@ -1,5 +1,7 @@
 # Physics 内的 Havok TAG0
 
+以下描述基础 TAG0 摘要接口。0.8 提供独立的[形状图遍历](havok-shapes.md)，可以进一步得到复合实例、LOD 槽位和凸包面索引。
+
 `srkit.resources.havok.inspect_tagfile(blob, start, end)` 读取一个边界已知的 TAG0。起点包含大端长度字，终点是该块之后第一个字节。返回偏移统一相对于 Physics 的 TOC 开头。读取不需要 Blender 或外部 Havok SDK。
 
 ## 从 R 到根对象

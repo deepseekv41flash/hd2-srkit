@@ -211,8 +211,10 @@ def _run(args):
 
 
 def register_resource_commands(sub, unit_actions):
+    from .variant_ids import register_new_id
     group = sub.add_parser("resource", help="index or trace typed HD2 resource references")
     actions = group.add_subparsers(dest="action", required=True)
+    register_new_id(actions)
     index = actions.add_parser("index", help="save a new SQLite dependency snapshot")
     index.add_argument("-o", "--output", required=True, help="new SQLite file")
     refs = actions.add_parser("references", help="find references, including indirect Unit owners")

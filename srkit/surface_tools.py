@@ -293,12 +293,14 @@ def _run(args):
 
 
 def register_surface_commands(sub):
+    from .variant_tools import register_clone
     for kind, edit, label in (
         ("material", "set-texture", "material variables and texture references"),
         ("texture", "replace-dds", "same-layout DX10 DDS pixels"),
     ):
         group = sub.add_parser(kind, help=f"inspect and edit {label} in a workspace")
         actions = group.add_subparsers(dest="action", required=True)
+        register_clone(actions, kind)
         inspect = actions.add_parser("inspect", help=f"inspect {label}")
         modify = actions.add_parser(edit, help="preview a texture reference change" if kind == "material"
                                     else f"preview changes to {label}")

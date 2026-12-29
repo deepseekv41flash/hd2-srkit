@@ -29,6 +29,7 @@ from .unit_tools import run_unit
 from .mesh_tools import register_mesh_commands
 from .surface_tools import register_surface_commands
 from .resource_tools import register_resource_commands
+from .variant_tools import register_variant_commands
 
 DEFAULT_CHUNK_SIZE = 0x40000
 DEFAULT_MAX_BUNDLE = 0x40000000
@@ -701,6 +702,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     register_mesh_commands(sub)
     register_surface_commands(sub)
+    register_variant_commands(sub)
     unit = sub.add_parser("unit", help="validate or edit an unpacked unit offline")
     actions = unit.add_subparsers(dest="action", required=True)
     register_resource_commands(sub, actions)

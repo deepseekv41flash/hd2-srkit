@@ -300,6 +300,13 @@ def pack(
         raise SrkitError(f"{workspace} is not an srkit workspace (no {MANIFEST_NAME})")
     manifest = _read_json(manifest_path)
 
+    # A generated variant has a typed allowlist. The generic pack command
+    # must not silently publish an orphan clone or bypass its graph checks.
+    if ("variant_sha256" in manifest or "variant_package_sha256" in manifest
+            or (manifest.get("source") or {}).get("kind") == "variant"):
+        from .variant_tools import pack_as_workspace
+        return pack_as_workspace(workspace, out_dir, names, packages, output_name, compress, chunk_size)
+
     source_path = source or (manifest.get("source") or {}).get("path")
     original_repo: Repository | None = None
     if allow_source_fallback and source_path and os.path.exists(source_path):

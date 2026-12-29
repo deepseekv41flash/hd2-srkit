@@ -1,9 +1,16 @@
 # srkit — Stingray 引擎资源解包/打包工具（Helldivers 2）
 
-> **0.4.0** 支持从 Unit 追到贴图、反查共享资源、对比 LOD、修改着色器参数、组合通道和生成 DDS。
+> **0.5.0** 可以为指定的 Unit 材质槽生成独立材质和贴图，预检新 ID 与依赖，只打包目标 Unit 和所选副本。
 > 核心仅用 Python 标准库。处理 `.blend` 和渲染预览才调用外部 Blender。工作区编辑默认预览，加 `--apply` 才会备份并写入。
 
 从[三材质装备箱示例](docs/meshes.md)开始试跑 `mesh inspect / export / validate / preview / import`，无需游戏文件。也可以直接查看[材质与 DDS 处理](docs/surfaces.md)。
+
+## 0.5.0 局部换色与独立变体
+
+先用 `resource references` 查清材质和纹理的共享范围，再用 `variant create` 预览新 ID 和槽位改写。在新工作区只编辑副本，用 `variant inspect` 审核依赖，最后执行 `variant pack` 并复读。原工作区保持不变。
+
+* [从三个槽共用同一材质到单独修改一个槽](docs/variants.md)包含可直接运行的 PowerShell 示例，也说明了如何使用 `material clone` 和 `texture clone`。
+* [生成和验证 FileID](docs/variant-ids.md)介绍可复现的分配键、手动 ID 和多份索引碰撞检查。
 
 ## 0.4.0 资源工作流
 

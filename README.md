@@ -5,6 +5,16 @@
 
 从[三材质装备箱示例](docs/meshes.md)开始试跑 `mesh inspect / export / validate / preview / import`，无需游戏文件。也可以直接查看[材质与 DDS 处理](docs/surfaces.md)。
 
+## Agent Skill
+
+仓库随附 [hd2-resource-modding](skills/hd2-resource-modding/SKILL.md)。可直接将下方指令交给能读本地文件的 Agent。
+
+> 先读仓库的 `skills/hd2-resource-modding/SKILL.md`，按任务选择同目录下的 references。请从仓库根目录运行 `python -m srkit --version`，核对当前版本和命令帮助。保留原始资源，在独立工作区进行修改和离线验证。
+
+支持安装 Skill 的客户端可将整个 `skills/hd2-resource-modding/` 目录复制到自己的技能目录，保留 `agents/`、`references/` 和 `scripts/`。例如 Codex 的默认目标是 `~/.codex/skills/hd2-resource-modding/`。已有同名技能时先核对本地修改。`pip install` 仅安装 srkit 的 Python 包和命令。Skill 及配套指南可直接从源码目录使用。
+
+技能内附两个只读脚本。[inspect_unit.py](skills/hd2-resource-modding/scripts/inspect_unit.py) 检查工作区内的模型材质引用，[check_manifest.py](skills/hd2-resource-modding/scripts/check_manifest.py) 检查 Mod 管理器 V1 清单及其路径。需要用户提供的游戏资源或模板见[物理几何工作流](docs/physics-plus.md)。
+
 ## 0.8.0 物理几何与联合创作
 
 * [社区交接资料复核](docs/physics-handoff.md)整理原车、前置货斗版及 V45 的证据、差异和复验命令。仓库不含外部交接包、游戏文件或社区脚本。
@@ -202,7 +212,7 @@ python tests/validate_unit_edits.py <data> --json edits.json
 ## 跨版本
 
 资源格式是引擎层的，跨 build 基本稳定；但**内容**会变（类型表、流大小、补丁索引）。
-本仓库的验证基线是 **build 25988413**。游戏更新后请先跑一遍 `python tests/selftest.py`，
+早期归档验证基线是 **build 25988413**。独立 Physics 的往返测试覆盖 **26088801** 和 **27243501**，[三款 FRV 的模板](docs/physics-forge.md)按已验证的原版和供体摘要匹配。游戏更新后请先跑一遍 `python tests/selftest.py`，
 再用 `info` / `verify` 对真实的 `data/` 做抽样。
 
 ## 相关

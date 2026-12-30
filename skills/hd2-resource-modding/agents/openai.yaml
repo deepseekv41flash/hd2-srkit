@@ -1,0 +1,4 @@
+interface:
+  display_name: "HD2 资源 Mod 开发"
+  short_description: "用 srkit 与 HD2SDK 制作和排查模型、贴图与分包补丁"
+  default_prompt: "用 $hd2-resource-modding 检查这个装备的模型、LOD、材质依赖和 UV，选择合适的编辑方式并离线验证补丁。"
